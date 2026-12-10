@@ -56,6 +56,13 @@ jobs:
 
       - name: Install Python dependencies
         run: |
+          if [ "${{ matrix.os }}" = "macos-15-intel" ]; then
+            OPENSSL_PREFIX="$(brew --prefix openssl@3 2>/dev/null || true)"
+            if [ -n "$OPENSSL_PREFIX" ] && [ -d "$OPENSSL_PREFIX" ]; then
+              export OPENSSL_DIR="$OPENSSL_PREFIX"
+              export OPENSSL_STATIC=1
+            fi
+          fi
           python -m pip install --upgrade pip
           pip install -r requirements.txt pyinstaller
           if [ "${{ matrix.platform }}" = "linux" ]; then

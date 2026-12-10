@@ -19,7 +19,7 @@ def main() -> int:
         "--noconfirm",
         "--clean",
         "--windowed",
-        "--onefile",
+        "--onedir" if sys.platform == "darwin" else "--onefile",
         "--name",
         "ProtonWG-Studio",
         "--collect-submodules",

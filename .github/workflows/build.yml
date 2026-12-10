@@ -130,6 +130,46 @@ jobs:
           path: release-assets
           merge-multiple: true
 
+      - name: Upload unsigned Windows binary for SignPath
+        id: upload-unsigned-win
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+        if: env.SIGNPATH_API_TOKEN != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: ProtonWG-Studio-Windows-x64-unsigned
+          path: release-assets/ProtonWG-Studio-Windows-x64.exe
+
+      - name: Sign Windows binary via SignPath
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+        if: env.SIGNPATH_API_TOKEN != ''
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: '84690765-08d3-4970-a5cc-dcaf9a4875bf'
+          project-slug: 'protonwg-studio'
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG || 'test-signing' }}
+          github-artifact-id: ${{ steps.upload-unsigned-win.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed-win
+
+      - name: Replace release Windows binary with signed binary
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+        if: env.SIGNPATH_API_TOKEN != ''
+        run: |
+          SIGNED_EXE=$(find signed-win -type f -name 'ProtonWG-Studio-Windows-x64.exe' | head -n 1)
+          if [ -z "$SIGNED_EXE" ]; then
+            SIGNED_EXE=$(find signed-win -type f -name '*.exe' | head -n 1)
+          fi
+          if [ -z "$SIGNED_EXE" ]; then
+            echo "Signed executable not found in signed-win:"
+            ls -laR signed-win
+            exit 1
+          fi
+          cp -f "$SIGNED_EXE" release-assets/ProtonWG-Studio-Windows-x64.exe
+
       - name: Generate SHA256 checksums
         run: |
           cd release-assets

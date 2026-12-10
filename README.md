@@ -12,6 +12,13 @@ Cross-platform desktop GUI & CLI utility for scanning reachable ProtonVPN server
 - **Certificate Manager**: Inspect and revoke active persistent certificates directly from the app.
 - **Dark & Light Themes**: Clean adaptive UI with built-in dark and light mode toggle.
 
+## Download Prebuilt Binaries
+
+Ready-to-run builds for **Windows (`x64`)**, **macOS (`arm64` & `x64`)**, and **Linux (`x64` & `arm64`)** are published automatically on the [GitHub Releases](https://github.com/PouyaRN/protonwg-studio/releases/latest) page:
+- **Windows:** Download `ProtonWG-Studio-Windows-x64.exe` and double-click (click *More info → Run anyway* if SmartScreen prompts on first launch).
+- **macOS:** Download the `arm64` (Apple Silicon) or `x64` (Intel) `.zip`, unzip, and run `xattr -cr ProtonWG-Studio.app` if Gatekeeper prompts on first launch.
+- **Linux:** Download the `x64` or `arm64` `.tar.gz`, extract, and run `./ProtonWG-Studio` (or `./ProtonWG-Studio --web` if WebKitGTK is not installed).
+
 ## Quick Start (One-Click Setup)
 
 ### Windows (PowerShell)

@@ -8,6 +8,22 @@ import sys
 from pathlib import Path
 
 
+def _collect_proton_modules(root: Path) -> list[str]:
+    """Enumerate local proton package modules without importing _ctsrp."""
+    modules: list[str] = []
+    proton_dir = root / "proton"
+    for py_file in sorted(proton_dir.rglob("*.py")):
+        rel_parts = list(py_file.relative_to(root).with_suffix("").parts)
+        if rel_parts[-1] == "__init__":
+            rel_parts.pop()
+        mod_name = ".".join(rel_parts)
+        if sys.platform == "darwin" and mod_name == "proton.session.srp._ctsrp":
+            continue
+        if mod_name and mod_name not in modules:
+            modules.append(mod_name)
+    return modules
+
+
 def main() -> int:
     root = Path(__file__).resolve().parent
     sep = os.pathsep
@@ -32,8 +48,6 @@ def main() -> int:
         "uvicorn.loops",
         "--collect-submodules",
         "uvicorn.protocols.http",
-        "--collect-submodules",
-        "proton",
         "--collect-all",
         "webview",
         "--add-data",
@@ -41,6 +55,12 @@ def main() -> int:
         "--add-data",
         f"{root / 'proton'}{sep}proton",
     ]
+
+    for mod_name in _collect_proton_modules(root):
+        cmd.extend(["--hidden-import", mod_name])
+
+    if sys.platform == "darwin":
+        cmd.extend(["--exclude-module", "proton.session.srp._ctsrp"])
 
     if sys.platform.startswith("win"):
         icon_path = root / "ui" / "assets" / "icon.ico"

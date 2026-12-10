@@ -1,0 +1,23 @@
+# Python virtual environment & caches
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Sensitive generated WireGuard configs & private keys — NEVER commit
+configs/
+*.conf
+proton-servers.txt
+.proton-job.json
+
+# Build / packaging artifacts
+build/
+dist/
+*.spec
+node_modules/
+
+# Local IDE, design scratch, and internal planning docs
+.vscode/
+.stitch/
+HANDOFF.md
+docs/gui_app_plan.md

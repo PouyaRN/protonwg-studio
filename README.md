@@ -19,6 +19,8 @@ Ready-to-run builds for **Windows (`x64`)**, **macOS (`arm64` & `x64`)**, and **
 - **macOS:** Download the `arm64` (Apple Silicon) or `x64` (Intel) `.zip`, unzip, and run `xattr -cr ProtonWG-Studio.app` if Gatekeeper prompts on first launch.
 - **Linux:** Download the `x64` or `arm64` `.tar.gz`, extract, and run `./ProtonWG-Studio` (or `./ProtonWG-Studio --web` if WebKitGTK is not installed).
 
+> Free code signing for Windows releases is provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
 ## Quick Start (One-Click Setup)
 
 ### Windows (PowerShell)
@@ -49,6 +51,22 @@ python build.py
 ```
 
 Outputs are placed in `dist/`. GitHub Actions (`.github/workflows/build.yml`) automatically builds for Windows, macOS, and Linux.
+
+## Code Signing Policy
+
+Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+Official Windows release binaries are built directly from this repository in a reproducible pipeline via GitHub Actions (`.github/workflows/build.yml`).
+
+- **Committers & Reviewers:** `PouyaRN`, `PurrLinter`
+- **Approvers:** `PouyaRN`
+
+## Privacy Policy
+
+ProtonWG Studio does **not** collect, log, or transmit any telemetry, analytics, or personal user data to the maintainers or any third-party servers.
+
+- Authentication requests and WireGuard key registrations communicate solely with ProtonVPN's official APIs (or through an optional user-configured local HTTP proxy).
+- Session credentials and preferences are stored strictly locally in your operating system keyring (`Windows Credential Manager`, `macOS Keychain`, or `Linux SecretService`).
 
 ## Credits & Authors
 

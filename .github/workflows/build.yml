@@ -191,7 +191,10 @@ jobs:
             - **Linux (`arm64`)**: `ProtonWG-Studio-Linux-arm64.tar.gz`
             - **Checksums**: `SHA256SUMS.txt`
 
-            ### First-Run Notes (Unsigned Builds)
-            - **Windows SmartScreen**: Click **More info → Run anyway** on the first launch.
+            ### Code Signing
+            Free code signing for Windows releases is provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+            ### First-Run Notes
+            - **Windows SmartScreen**: Click **More info → Run anyway** on the first launch if running an unsigned build.
             - **macOS Gatekeeper**: After unzipping, run `xattr -cr ProtonWG-Studio.app` or right-click → **Open**.
             - **Linux**: Extract and run `./ProtonWG-Studio` (or `./ProtonWG-Studio --web` if WebKitGTK is not installed).

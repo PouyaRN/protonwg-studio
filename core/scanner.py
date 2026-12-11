@@ -3,15 +3,20 @@
 from __future__ import annotations
 
 import asyncio
+import ctypes
 import hashlib
 import hmac
 import math
 import os
 import re
 import shutil
+import socket
 import struct
+import subprocess
 import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, Optional
 
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
@@ -19,6 +24,109 @@ from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 PING_CONCURRENCY = 64
+_ICMP_EXECUTOR_WORKERS = 32
+_ICMP_ECHO_PAYLOAD = b"protonwg-icmp-probe-0123456789ab"
+
+_ICMP_EXECUTOR: ThreadPoolExecutor | None = None
+_ICMP_EXECUTOR_LOCK = threading.Lock()
+
+
+class _IP_OPTION_INFORMATION(ctypes.Structure):
+    _fields_ = [
+        ("Ttl", ctypes.c_ubyte),
+        ("Tos", ctypes.c_ubyte),
+        ("Flags", ctypes.c_ubyte),
+        ("OptionsSize", ctypes.c_ubyte),
+        ("OptionsData", ctypes.c_void_p),
+    ]
+
+
+class _ICMP_ECHO_REPLY(ctypes.Structure):
+    _fields_ = [
+        ("Address", ctypes.c_uint32),
+        ("Status", ctypes.c_uint32),
+        ("RoundTripTime", ctypes.c_uint32),
+        ("DataSize", ctypes.c_uint16),
+        ("Reserved", ctypes.c_uint16),
+        ("Data", ctypes.c_void_p),
+        ("Options", _IP_OPTION_INFORMATION),
+    ]
+
+
+def _load_win_icmp():
+    """Load iphlpapi.dll ICMP echo API on Windows so pinging spawns zero console windows."""
+    if not sys.platform.startswith("win"):
+        return None
+    try:
+        dll = ctypes.WinDLL("iphlpapi")
+        dll.IcmpCreateFile.argtypes = []
+        dll.IcmpCreateFile.restype = ctypes.c_void_p
+        dll.IcmpCloseHandle.argtypes = [ctypes.c_void_p]
+        dll.IcmpCloseHandle.restype = ctypes.c_bool
+        dll.IcmpSendEcho.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+            ctypes.c_void_p,
+            ctypes.c_uint16,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+            ctypes.c_uint32,
+        ]
+        dll.IcmpSendEcho.restype = ctypes.c_uint32
+        return dll
+    except OSError:
+        return None
+
+
+_IPHLPAPI = _load_win_icmp()
+
+
+def _get_icmp_executor() -> ThreadPoolExecutor:
+    """Return a lazy dedicated thread pool for synchronous native Windows ICMP probes."""
+    global _ICMP_EXECUTOR
+    with _ICMP_EXECUTOR_LOCK:
+        if _ICMP_EXECUTOR is None:
+            _ICMP_EXECUTOR = ThreadPoolExecutor(
+                max_workers=_ICMP_EXECUTOR_WORKERS,
+                thread_name_prefix="icmp",
+            )
+        return _ICMP_EXECUTOR
+
+
+def _win_icmp_ping_sync(ip: str, timeout: float) -> float | None:
+    """Send a single IPv4 ICMP echo via Windows IcmpSendEcho without spawning a child process."""
+    if _IPHLPAPI is None:
+        raise OSError("iphlpapi.dll is not available")
+    addr = struct.unpack("<I", socket.inet_aton(ip))[0]
+    handle = _IPHLPAPI.IcmpCreateFile()
+    if not handle or handle == ctypes.c_void_p(-1).value:
+        raise OSError("IcmpCreateFile failed")
+    try:
+        buf = ctypes.create_string_buffer(ctypes.sizeof(_ICMP_ECHO_REPLY) + len(_ICMP_ECHO_PAYLOAD) + 32)
+        timeout_ms = max(1, int(timeout * 1000))
+        start = time.monotonic()
+        replies = _IPHLPAPI.IcmpSendEcho(
+            handle,
+            addr,
+            _ICMP_ECHO_PAYLOAD,
+            len(_ICMP_ECHO_PAYLOAD),
+            None,
+            buf,
+            len(buf),
+            timeout_ms,
+        )
+        if replies == 0:
+            return None
+        reply = _ICMP_ECHO_REPLY.from_buffer(buf)
+        if reply.Status != 0:
+            return None
+        rtt_ms = float(reply.RoundTripTime)
+        if rtt_ms > 0:
+            return rtt_ms
+        return max(0.1, round((time.monotonic() - start) * 1000.0, 2))
+    finally:
+        _IPHLPAPI.IcmpCloseHandle(handle)
 
 SCORE_UDP_PORT = 20
 SCORE_TCP_PORT = 10
@@ -46,7 +154,20 @@ def score_server(udp_ports: dict | None = None, tcp_ports: dict | None = None, i
 
 
 async def icmp_ping(ip: str, timeout: float) -> float | None:
-    """Run a single system ICMP echo probe. Returns RTT in ms or None."""
+    """Run a single ICMP echo probe. Uses native IcmpSendEcho on Windows IPv4."""
+    if sys.platform.startswith("win") and _IPHLPAPI is not None:
+        try:
+            socket.inet_aton(ip)
+            is_ipv4 = True
+        except OSError:
+            is_ipv4 = False
+        if is_ipv4:
+            try:
+                loop = asyncio.get_running_loop()
+                return await loop.run_in_executor(_get_icmp_executor(), _win_icmp_ping_sync, ip, timeout)
+            except OSError:
+                pass
+
     if sys.platform.startswith("win"):
         cmd = ["ping", "-n", "1", "-w", str(int(timeout * 1000)), ip]
     elif sys.platform == "darwin":
@@ -55,11 +176,15 @@ async def icmp_ping(ip: str, timeout: float) -> float | None:
         cmd = ["ping", "-c", "1", "-W", str(max(1, math.ceil(timeout))), ip]
 
     start = time.monotonic()
-    proc = await asyncio.create_subprocess_exec(
-        *cmd,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.DEVNULL,
-    )
+    kwargs: dict = {
+        "stdin": asyncio.subprocess.DEVNULL,
+        "stdout": asyncio.subprocess.PIPE,
+        "stderr": asyncio.subprocess.DEVNULL,
+    }
+    if sys.platform.startswith("win"):
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+
+    proc = await asyncio.create_subprocess_exec(*cmd, **kwargs)
     try:
         out, _ = await asyncio.wait_for(proc.communicate(), timeout + 3)
     except asyncio.TimeoutError:
@@ -101,7 +226,8 @@ async def ping_ips(
     use_icmp = method in ("icmp", "either")
     use_tcp = method in ("tcp", "either")
 
-    if use_icmp and shutil.which("ping") is None:
+    has_native_win_icmp = sys.platform.startswith("win") and _IPHLPAPI is not None
+    if use_icmp and not has_native_win_icmp and shutil.which("ping") is None:
         if method == "icmp":
             raise RuntimeError("The 'ping' command was not found on this system.")
         use_icmp = False

@@ -34,6 +34,7 @@ import hashlib
 import hmac
 import json
 import struct
+import subprocess
 import random
 import distro
 import sys
@@ -158,8 +159,14 @@ async def icmpPing(ip: str, timeout: float):
         cmd = ["ping", "-c", "1", "-W", str(max(1, math.ceil(timeout))), ip]
 
     start = time.monotonic()
-    proc = await asyncio.create_subprocess_exec(
-        *cmd, stdout = asyncio.subprocess.PIPE, stderr = asyncio.subprocess.DEVNULL)
+    kwargs = {
+        "stdin": asyncio.subprocess.DEVNULL,
+        "stdout": asyncio.subprocess.PIPE,
+        "stderr": asyncio.subprocess.DEVNULL,
+    }
+    if sys.platform.startswith("win"):
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    proc = await asyncio.create_subprocess_exec(*cmd, **kwargs)
     try:
         out, _ = await asyncio.wait_for(proc.communicate(), timeout + 3)
     except asyncio.TimeoutError:

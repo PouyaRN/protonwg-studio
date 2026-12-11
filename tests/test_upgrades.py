@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import contextlib
 import json
@@ -35,6 +36,7 @@ from core.jobs import (
     server_from_job_dict,
     summarize_job,
 )
+from core.scanner import icmp_ping, ping_ips
 from core.service import ServerRecord
 from proton.keyring.os_keyring import KeyringBackendOS
 from proton.session.api import SRP_MODULUS_KEY, SRP_MODULUS_KEY_FINGERPRINT, Session
@@ -496,6 +498,39 @@ class TestServerAndUI(unittest.TestCase):
                     s.close()
             sys.stdout = orig_out
             sys.stderr = orig_err
+
+
+class TestWindowsPingNoConsole(unittest.TestCase):
+    @unittest.skipUnless(sys.platform.startswith("win"), "Windows-specific ICMP and console-window tests")
+    def test_native_windows_icmp_spawns_no_subprocess(self) -> None:
+        with patch("asyncio.create_subprocess_exec", side_effect=AssertionError("ping.exe must not be spawned")):
+            rtt = asyncio.run(icmp_ping("127.0.0.1", 1.5))
+            self.assertIsInstance(rtt, float)
+            self.assertGreater(rtt, 0.0)
+
+            miss = asyncio.run(icmp_ping("192.0.2.1", 0.25))
+            self.assertIsNone(miss)
+
+            summary = asyncio.run(ping_ips(["127.0.0.1"], "icmp", 1.5, []))
+            self.assertTrue(summary["127.0.0.1"]["icmp"])
+
+    @unittest.skipUnless(sys.platform.startswith("win"), "Windows-specific CREATE_NO_WINDOW fallback check")
+    def test_subprocess_fallback_uses_create_no_window(self) -> None:
+        fake_proc = AsyncMock()
+        fake_proc.returncode = 0
+        fake_proc.communicate = AsyncMock(return_value=(b"Reply from 127.0.0.1: bytes=32 time=2ms TTL=128\n", b""))
+
+        with (
+            patch("core.scanner._IPHLPAPI", None),
+            patch("shutil.which", return_value="ping"),
+            patch("asyncio.create_subprocess_exec", new=AsyncMock(return_value=fake_proc)) as mock_exec,
+        ):
+            rtt = asyncio.run(icmp_ping("127.0.0.1", 1.5))
+            self.assertEqual(rtt, 2.0)
+            self.assertEqual(mock_exec.call_count, 1)
+            kwargs = mock_exec.call_args.kwargs
+            self.assertEqual(kwargs.get("creationflags"), getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))
+            self.assertEqual(kwargs.get("stdin"), asyncio.subprocess.DEVNULL)
 
 
 if __name__ == "__main__":

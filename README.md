@@ -70,7 +70,7 @@ ProtonWG Studio does **not** collect, log, or transmit any telemetry, analytics,
 
 ## Credits & Authors
 
-- **[PurrLinter](https://github.com/PurrLinter)** — Author of the original [`proton-vpn-wireguard-downloader.py`](proton-vpn-wireguard-downloader.py) CLI script (shared with permission under GPL-3.0).
+- **[PurrLinter](https://github.com/PurrLinter)** — Collaborator and author of the original [`proton-vpn-wireguard-downloader.py`](proton-vpn-wireguard-downloader.py) CLI script (shared with permission under GPL-3.0) and [`proton-wg`](https://github.com/PurrLinter/proton-wg), contributing the adaptive HTTP 429 cooldown and load-weighted server scoring design.
 - **[PouyaRN](https://github.com/PouyaRN)** — Cross-platform desktop GUI (`ProtonWG Studio`), pure-Python Ed25519 PGP verification, OS Keyring integration, and packaging.
 - **[Proton AG / ProtonVPN](https://github.com/ProtonVPN)** — Open-source `python-proton-core`, `python-proton-vpn-logger`, and `python-proton-vpn-api-core` libraries bundled in [`proton/`](proton/) (`GPL-3.0`).
 

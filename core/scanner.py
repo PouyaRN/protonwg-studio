@@ -132,6 +132,7 @@ SCORE_UDP_PORT = 20
 SCORE_TCP_PORT = 10
 SCORE_ICMP = 5
 SCORE_HALF_LATENCY = 250.0
+SCORE_LOAD_PENALTY = 0.6
 
 WG_CONSTRUCTION = b"Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s"
 WG_IDENTIFIER = b"WireGuard v1 zx2c4 Jason@zx2c4.com"
@@ -144,13 +145,26 @@ def latency_factor(ms: float) -> float:
     return 1.0 / (1.0 + ms / SCORE_HALF_LATENCY)
 
 
-def score_server(udp_ports: dict | None = None, tcp_ports: dict | None = None, icmp_rtt: float | None = None) -> int:
-    """Compute connectivity score from answering UDP/TCP ports and ICMP RTT."""
+def load_factor(load: float | int | None) -> float:
+    """Scale server score smoothly from 1.0 (0% load) down to 0.4 (100% load)."""
+    if load is None:
+        return 1.0
+    share = min(1.0, max(0.0, float(load) / 100.0))
+    return 1.0 - SCORE_LOAD_PENALTY * share * share
+
+
+def score_server(
+    udp_ports: dict | None = None,
+    tcp_ports: dict | None = None,
+    icmp_rtt: float | None = None,
+    load: float | int | None = None,
+) -> int:
+    """Compute connectivity score from answering UDP/TCP ports, ICMP RTT, and server load."""
     total = sum(SCORE_UDP_PORT * latency_factor(ms) for ms in (udp_ports or {}).values())
     total += sum(SCORE_TCP_PORT * latency_factor(ms) for ms in (tcp_ports or {}).values())
     if icmp_rtt is not None:
         total += SCORE_ICMP * latency_factor(icmp_rtt)
-    return round(total)
+    return round(total * load_factor(load))
 
 
 async def icmp_ping(ip: str, timeout: float) -> float | None:

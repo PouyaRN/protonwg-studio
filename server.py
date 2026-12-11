@@ -6,7 +6,7 @@ import asyncio
 import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, Union
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, JSONResponse, Response
@@ -85,7 +85,7 @@ class GeneratePayload(BaseModel):
     defaultPort: Optional[int] = None
     prefix: str = ""
     outputDir: str = "./configs"
-    cooldown: float = 1.0
+    cooldown: Union[float, str] = "auto"
     pingTimeout: float = 2.0
 
 

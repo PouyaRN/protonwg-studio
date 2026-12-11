@@ -39,6 +39,12 @@ from .jobs import (
     summarize_job,
 )
 from .proxy import detect_local_proxies, redact_proxy, set_proxy, test_proton_api
+from .ratelimit import (
+    AdaptiveCooldown,
+    COOLDOWN_REVOKE_START,
+    parse_cooldown_seconds,
+    retry_after_seconds,
+)
 from .scanner import (
     UDP_SETTLE_SECONDS,
     make_device_name,
@@ -138,6 +144,7 @@ class ProtonWGService:
         self.restore_error: Optional[str] = None
         self.restore_warning: Optional[str] = None
         self._last_servers_mode: str = "auto"
+        self._carried_revoke_cooldown: float = 0.0
 
         self.allowed_udp_ports: list[int] = [443, 88, 1224, 51820, 500, 4500]
         self.allowed_tcp_ports: list[int] = [443, 7770, 8443]
@@ -628,7 +635,12 @@ class ProtonWGService:
                     srv.icmp_ok = res["icmp"]
                     srv.icmp_rtt = res["icmpRtt"]
                     srv.open_ports = res["tcp"] if ping_method in ("tcp", "either") else {}
-                    srv.score = score_server(None, srv.open_ports, srv.icmp_rtt if srv.icmp_ok else None)
+                    srv.score = score_server(
+                        None,
+                        srv.open_ports,
+                        srv.icmp_rtt if srv.icmp_ok else None,
+                        load=srv.load,
+                    )
                     answered = sorted(srv.open_ports.items(), key=lambda item: item[1])
                     confirmed = [p for p, _ in answered if p in self.allowed_udp_ports]
                     srv.endpoint_ports = confirmed or [51820 if 51820 in self.allowed_udp_ports else self.allowed_udp_ports[0]]
@@ -889,12 +901,23 @@ class ProtonWGService:
                     self._add_gen_log("No remaining live servers in job.")
                     return
 
-            cooldown_min = max(0.0, float(wg_options.get("cooldown", 1.0)))
+            base_cooldown = parse_cooldown_seconds(wg_options.get("cooldown", "auto"))
+            cooldown = AdaptiveCooldown(base_cooldown)
+            cooldown.raise_to(self._carried_revoke_cooldown)
+            self._carried_revoke_cooldown = 0.0
+            if job is not None:
+                cooldown.raise_to(job.get("cooldownSeconds"))
+
             udp_ping_enabled = bool(wg_options.get("udpPing", True))
             port_files = bool(wg_options.get("portFiles", False))
             default_port = int(wg_options.get("defaultPort") or (51820 if 51820 in self.allowed_udp_ports else self.allowed_udp_ports[0]))
             prefix = str(wg_options.get("prefix", ""))
             ping_timeout = float(wg_options.get("pingTimeout", 2.0))
+
+            if len(servers) > 1:
+                self._add_gen_log(
+                    f"Adaptive cooldown active: starting at {cooldown.seconds:g}s between requests (auto-scales on HTTP 429)."
+                )
 
             last_req: Optional[float] = None
             if job is not None and job.get("lastRequestAt"):
@@ -906,17 +929,8 @@ class ProtonWGService:
                     self._add_gen_log("Generation paused — remaining servers saved in .proton-job.json.")
                     break
 
-                if last_req is not None and cooldown_min > 0:
-                    while True:
-                        if self.gen_state["cancelRequested"]:
-                            break
-                        rem = cooldown_min * 60.0 - (time.monotonic() - last_req)
-                        if rem <= 0:
-                            self.gen_state["cooldownRemaining"] = 0
-                            break
-                        self.gen_state["cooldownRemaining"] = int(rem) + 1
-                        await asyncio.sleep(min(0.5, rem))
-                    if self.gen_state["cancelRequested"]:
+                if last_req is not None and cooldown.next_wait_seconds > 0:
+                    if not await self._wait_cooldown(cooldown.next_wait_seconds, last_req):
                         self._add_gen_log("Generation paused during cooldown — progress saved in .proton-job.json.")
                         break
 
@@ -924,19 +938,59 @@ class ProtonWGService:
                 self.gen_state["cooldownRemaining"] = 0
                 srv.device_name = make_device_name(srv.name, prefix, srv.tier == 0)
 
-                last_req = time.monotonic()
-                if job is not None:
-                    job["lastRequestAt"] = time.time()
-                    save_job(out_dir, job)
+                keys: tuple[str, str] | None = None
+                serial = ""
+                rate_limit_stopped = False
+                while True:
+                    last_req = time.monotonic()
+                    if job is not None:
+                        job["lastRequestAt"] = time.time()
+                        job["cooldownSeconds"] = cooldown.seconds
+                        save_job(out_dir, job)
 
-                self._add_gen_log(
-                    f"[{already_done + idx + 1}/{self.gen_state['total']}] Requesting key pair for {srv.name} ({srv.entry_ip})..."
-                )
-                keys = await self._get_key_pair(session)
+                    try:
+                        self._add_gen_log(
+                            f"[{already_done + idx + 1}/{self.gen_state['total']}] Requesting key pair for {srv.name} ({srv.entry_ip})..."
+                        )
+                        keys = await self._get_key_pair(session)
 
-                self._add_gen_log(f"Registering certificate for {srv.device_name}...")
-                serial = await self._register_certificate(session, srv, keys, wg_options)
-                if not serial:
+                        self._add_gen_log(f"Registering certificate for {srv.device_name}...")
+                        serial = await self._register_certificate(session, srv, keys, wg_options)
+                        if cooldown.succeeded():
+                            self._add_gen_log(
+                                f"Rate limits clear — lowered cooldown to {cooldown.seconds:g}s."
+                            )
+                        break
+                    except ProtonAPIError as exc:
+                        if getattr(exc, "http_code", None) != 429:
+                            raise
+                        last_req = time.monotonic()
+                        retry_after = retry_after_seconds(exc)
+                        before = cooldown.seconds
+                        if not cooldown.rate_limited(retry_after):
+                            if job is not None:
+                                job["cooldownSeconds"] = cooldown.seconds
+                                save_job(out_dir, job)
+                            self.gen_state["paused"] = True
+                            self.gen_state["error"] = (
+                                f"Proton API rate limit persists (HTTP 429) on {srv.name}; progress saved for resume."
+                            )
+                            self._add_gen_log(self.gen_state["error"])
+                            rate_limit_stopped = True
+                            break
+
+                        wait_s = cooldown.next_wait_seconds
+                        self._add_gen_log(
+                            f"Rate limit (HTTP 429) on {srv.name} — backing off from {before:g}s to {wait_s:g}s and retrying..."
+                        )
+                        if not await self._wait_cooldown(wait_s, last_req):
+                            self._add_gen_log("Generation paused during rate-limit backoff — progress saved.")
+                            rate_limit_stopped = True
+                            break
+
+                if rate_limit_stopped:
+                    break
+                if not keys or not serial:
                     self._add_gen_log(f"WARNING: Failed to register {srv.name}, skipping.")
                     continue
 
@@ -954,7 +1008,12 @@ class ProtonWGService:
                     if answered:
                         srv.endpoint_ports = [p for p, _ in sorted(answered.items(), key=lambda item: item[1])]
                         srv.port_source = "udp"
-                        srv.score = score_server(answered, srv.open_ports, srv.icmp_rtt if srv.icmp_ok else None)
+                        srv.score = score_server(
+                            answered,
+                            srv.open_ports,
+                            srv.icmp_rtt if srv.icmp_ok else None,
+                            load=srv.load,
+                        )
                         self._add_gen_log(
                             "UDP verified: " + ", ".join(f"{p} ({ms:.0f}ms)" for p, ms in sorted(answered.items(), key=lambda x: x[1]))
                         )
@@ -1022,6 +1081,7 @@ class ProtonWGService:
                     jid = job_id(srv.name, srv.entry_ip, srv.public_key)
                     if jid not in job["done"]:
                         job["done"].append(jid)
+                    job["cooldownSeconds"] = cooldown.seconds
                     save_job(out_dir, job)
 
             if job is not None and not self.gen_state["cancelRequested"]:
@@ -1202,11 +1262,61 @@ class ProtonWGService:
         count = resp.get("Count") if isinstance(resp, dict) else None
         return count if isinstance(count, int) else 1
 
+    async def _wait_cooldown(self, target_seconds: float, last_req: float) -> bool:
+        """Sleep until ``target_seconds`` elapsed since ``last_req``. Returns False if paused/cancelled."""
+        while True:
+            if self.gen_state["cancelRequested"]:
+                self.gen_state["cooldownRemaining"] = 0
+                return False
+            rem = target_seconds - (time.monotonic() - last_req)
+            if rem <= 0:
+                self.gen_state["cooldownRemaining"] = 0
+                return True
+            self.gen_state["cooldownRemaining"] = int(rem) + 1
+            await asyncio.sleep(min(0.5, rem))
+
     async def revoke_all_certificates(self) -> dict[str, Any]:
-        certs = await self.list_certificates()
+        """Revoke all persistent certificates across Proton API batches with 429 backoff."""
+        cooldown = AdaptiveCooldown(COOLDOWN_REVOKE_START)
         revoked = 0
-        for idx, cert in enumerate(certs):
-            if idx > 0:
-                await asyncio.sleep(1.0)
-            revoked += await self.revoke_certificate(cert["serialNumber"])
-        return {"revoked": revoked, "total": len(certs)}
+        total_seen = 0
+        requests = 0
+
+        for _ in range(50):
+            while True:
+                try:
+                    certs = await self.list_certificates()
+                    break
+                except ProtonAPIError as exc:
+                    if getattr(exc, "http_code", None) == 429 and cooldown.rate_limited(retry_after_seconds(exc)):
+                        await asyncio.sleep(cooldown.next_wait_seconds)
+                        continue
+                    raise
+
+            if not certs:
+                break
+
+            total_seen += len(certs)
+            revoked_in_batch = 0
+            for cert in certs:
+                serial = cert["serialNumber"]
+                while True:
+                    if requests > 0 and cooldown.next_wait_seconds > 0:
+                        await asyncio.sleep(cooldown.next_wait_seconds)
+                    requests += 1
+                    try:
+                        count = await self.revoke_certificate(serial)
+                        cooldown.succeeded()
+                        if count > 0:
+                            revoked += count
+                            revoked_in_batch += count
+                        break
+                    except ProtonAPIError as exc:
+                        if getattr(exc, "http_code", None) == 429 and cooldown.rate_limited(retry_after_seconds(exc)):
+                            continue
+                        raise
+            if revoked_in_batch == 0:
+                break
+
+        self._carried_revoke_cooldown = cooldown.seconds if cooldown.level > 0 else 0.0
+        return {"revoked": revoked, "total": total_seen}

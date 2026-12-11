@@ -448,7 +448,7 @@ async function startGenerate() {
     portFiles: $("optPortFiles").value === "true",
     defaultPort: rawDefaultPort ? parseInt(rawDefaultPort, 10) : null,
     prefix: $("optPrefix").value.trim(),
-    cooldown: parseFloat($("optCooldown").value || "1"),
+    cooldown: $("optCooldown").value === "auto" ? "auto" : parseFloat($("optCooldown").value || "0"),
     pingTimeout: parseFloat($("filterPingTimeout").value || "2.0"),
     outputDir: $("optOutputDir").value.trim() || "./configs",
   };

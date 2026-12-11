@@ -19,6 +19,7 @@ import unittest
 import urllib.parse
 import urllib.request
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import uvicorn
@@ -36,11 +37,12 @@ from core.jobs import (
     server_from_job_dict,
     summarize_job,
 )
-from core.scanner import icmp_ping, ping_ips
-from core.service import ServerRecord
+from core.ratelimit import AdaptiveCooldown, COOLDOWN_GIVE_UP_AFTER, COOLDOWN_RECOVER_AFTER, parse_cooldown_seconds, retry_after_seconds
+from core.scanner import icmp_ping, load_factor, ping_ips, score_server
+from core.service import ProtonWGService, ServerRecord
 from proton.keyring.os_keyring import KeyringBackendOS
 from proton.session.api import SRP_MODULUS_KEY, SRP_MODULUS_KEY_FINGERPRINT, Session
-from proton.session.exceptions import ProtonCryptoError
+from proton.session.exceptions import ProtonAPIError, ProtonCryptoError
 from proton.session.pgp_verify import extract_ed25519_public_key, verify_armored_ed25519_message
 from server import app, service
 
@@ -470,6 +472,7 @@ class TestServerAndUI(unittest.TestCase):
             "optExpireDays",
             "optDefaultPort",
             "optPrefix",
+            "optCooldown",
             "resumeJobBanner",
             "resumeJobBtn",
             "discardJobBtn",
@@ -531,6 +534,148 @@ class TestWindowsPingNoConsole(unittest.TestCase):
             kwargs = mock_exec.call_args.kwargs
             self.assertEqual(kwargs.get("creationflags"), getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))
             self.assertEqual(kwargs.get("stdin"), asyncio.subprocess.DEVNULL)
+
+
+class TestAdaptiveCooldownAndScoring(unittest.TestCase):
+    def test_cooldown_parsing_and_backoff_lifecycle(self) -> None:
+        self.assertEqual(parse_cooldown_seconds("auto"), 5.0)
+        self.assertEqual(parse_cooldown_seconds("AUTO"), 5.0)
+        self.assertEqual(parse_cooldown_seconds(0), 0.0)
+        self.assertEqual(parse_cooldown_seconds("1.5"), 90.0)
+        with self.assertRaises(ValueError):
+            parse_cooldown_seconds("-1")
+        with self.assertRaises(ValueError):
+            parse_cooldown_seconds("invalid")
+
+        cd = AdaptiveCooldown(5.0)
+        self.assertEqual(cd.seconds, 5.0)
+        self.assertTrue(cd.rate_limited(retry_after=0.0))
+        self.assertEqual(cd.seconds, 10.0)
+
+        err = ProtonAPIError(429, {"Retry-After": "45"}, {"Code": 429, "Error": "Too many requests"})
+        self.assertEqual(retry_after_seconds(err), 45.0)
+        self.assertTrue(cd.rate_limited(retry_after=retry_after_seconds(err)))
+        self.assertGreaterEqual(cd.next_wait_seconds, 45.0)
+
+        # Consecutive successes recover one level after COOLDOWN_RECOVER_AFTER
+        prev = cd.seconds
+        for _ in range(COOLDOWN_RECOVER_AFTER - 1):
+            self.assertFalse(cd.succeeded())
+        self.assertTrue(cd.succeeded())
+        self.assertLess(cd.seconds, prev)
+
+        # Max retries at top level return False
+        while cd.level < len(cd.steps) - 1:
+            self.assertTrue(cd.rate_limited())
+        results = [cd.rate_limited() for _ in range(COOLDOWN_GIVE_UP_AFTER)]
+        self.assertEqual(results, [True] * (COOLDOWN_GIVE_UP_AFTER - 1) + [False])
+
+    def test_load_aware_scoring_and_job_cooldown_roundtrip(self) -> None:
+        self.assertEqual(load_factor(None), 1.0)
+        self.assertEqual(load_factor(0), 1.0)
+        self.assertAlmostEqual(load_factor(50), 0.85, places=6)
+        self.assertAlmostEqual(load_factor(100), 0.4, places=6)
+
+        idle_score = score_server(udp_ports={443: 20}, tcp_ports={443: 20}, icmp_rtt=20.0, load=5)
+        busy_score = score_server(udp_ports={443: 20}, tcp_ports={443: 20}, icmp_rtt=20.0, load=95)
+        self.assertGreater(idle_score, busy_score)
+
+        opts = options_from_job_dict({"cooldown": "auto"})
+        self.assertEqual(opts["cooldown"], "auto")
+        opts_num = options_from_job_dict({"cooldown": "0.5"})
+        self.assertEqual(opts_num["cooldown"], 0.5)
+
+    def test_generate_retries_on_http_429_and_persists_cooldown(self) -> None:
+        srv = ServerRecord(
+            id="s1",
+            name="NL#10",
+            device_name="NL-10",
+            entry_country="NL",
+            exit_country="NL",
+            tier=2,
+            entry_ip="198.51.100.10",
+            exit_ip="198.51.100.10",
+            public_key="c2VydmVyLXB1YmxpYy1rZXktMzItYnl0ZXMtdGVzdA==",
+            load=25,
+            features=[],
+        )
+        svc = ProtonWGService()
+        svc.session = SimpleNamespace(authenticated=True)  # type: ignore[assignment]
+        calls = {"reg": 0}
+
+        async def fake_key_pair(_session):
+            return ("client-pub", "Y2xpZW50LXByaXZhdGUta2V5LTMyLWJ5dGVzLXRlc3Q=")
+
+        async def fake_register(_session, _srv, _keys, _opts):
+            calls["reg"] += 1
+            if calls["reg"] == 1:
+                raise ProtonAPIError(429, {"Retry-After": "12"}, {"Code": 429, "Error": "Rate limited"})
+            return "SERIAL-123"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            wg_opts = {
+                "cooldown": "auto",
+                "udpPing": False,
+                "portFiles": False,
+                "prefix": "",
+                "outputDir": tmp,
+            }
+            svc.gen_state = {
+                "generating": True,
+                "paused": False,
+                "currentServer": None,
+                "done": 0,
+                "total": 1,
+                "cooldownRemaining": 0,
+                "logs": [],
+                "createdFiles": [],
+                "error": None,
+                "cancelRequested": False,
+                "pendingJob": None,
+            }
+            job = new_job(tmp, [srv], wg_opts, servers_mode="all")
+            with (
+                patch.object(svc, "_get_key_pair", side_effect=fake_key_pair),
+                patch.object(svc, "_register_certificate", side_effect=fake_register),
+                patch.object(svc, "_wait_cooldown", new=AsyncMock(return_value=True)) as mock_wait,
+            ):
+                asyncio.run(svc._run_generate([srv], wg_opts, job=job, already_done=0, resuming=False))
+
+            self.assertEqual(calls["reg"], 2)
+            self.assertGreaterEqual(mock_wait.await_count, 1)
+            self.assertEqual(svc.gen_state["done"], 1)
+            self.assertEqual(svc.gen_state["createdFiles"], ["NL-10.conf"])
+            self.assertIsNone(svc.gen_state["error"])
+
+    def test_revoke_all_retries_on_http_429(self) -> None:
+        svc = ProtonWGService()
+        svc.session = SimpleNamespace(authenticated=True)  # type: ignore[assignment]
+        list_calls = {"n": 0}
+        revoke_calls = {"n": 0}
+
+        async def fake_list():
+            list_calls["n"] += 1
+            if list_calls["n"] == 1:
+                return [{"serialNumber": "SER-1", "deviceName": "NL-1", "expiresAt": "2027-01-01", "mode": "persistent"}]
+            return []
+
+        async def fake_revoke(_serial: str):
+            revoke_calls["n"] += 1
+            if revoke_calls["n"] == 1:
+                raise ProtonAPIError(429, {"Retry-After": "15"}, {"Code": 429, "Error": "Rate limited"})
+            return 1
+
+        with (
+            patch.object(svc, "list_certificates", side_effect=fake_list),
+            patch.object(svc, "revoke_certificate", side_effect=fake_revoke),
+            patch("asyncio.sleep", new=AsyncMock(return_value=None)) as mock_sleep,
+        ):
+            res = asyncio.run(svc.revoke_all_certificates())
+
+        self.assertEqual(res, {"revoked": 1, "total": 1})
+        self.assertEqual(revoke_calls["n"], 2)
+        self.assertGreaterEqual(mock_sleep.await_count, 1)
+        self.assertGreater(svc._carried_revoke_cooldown, 0.0)
 
 
 if __name__ == "__main__":

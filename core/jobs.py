@@ -145,8 +145,21 @@ def server_from_job_dict(data: dict[str, Any], server_record_cls: type) -> Any:
     )
 
 
+def _parse_cooldown_opt(value: Any, fallback: Any = "auto") -> Any:
+    if isinstance(value, str) and value.strip().lower() == "auto":
+        return "auto"
+    if value is None or value == "" or str(value).strip().lower() == "none":
+        return fallback
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return fallback
+
+
 def options_to_job_dict(wg_options: dict[str, Any]) -> dict[str, Any]:
     """Serialize WireGuard generation options in CLI-compatible format plus GUI fields."""
+    raw_cooldown = wg_options.get("cooldown", "auto")
+    cooldown_val: Any = "auto" if (isinstance(raw_cooldown, str) and raw_cooldown.strip().lower() == "auto") else _parse_cooldown_opt(raw_cooldown, "auto")
     return {
         "session": str(bool(wg_options.get("sessionOnly", False))),
         "safemode": str(bool(wg_options.get("safeMode", False))),
@@ -159,7 +172,7 @@ def options_to_job_dict(wg_options: dict[str, Any]) -> dict[str, Any]:
         "udpPing": bool(wg_options.get("udpPing", True)),
         "defaultPort": wg_options.get("defaultPort"),
         "prefix": str(wg_options.get("prefix", "")),
-        "cooldown": float(wg_options.get("cooldown", 1.0)),
+        "cooldown": cooldown_val,
         "pingTimeout": float(wg_options.get("pingTimeout", 2.0)),
     }
 
@@ -183,7 +196,7 @@ def options_from_job_dict(
         "udpPing": _parse_bool(opts.get("udpPing"), bool(base.get("udpPing", True))),
         "defaultPort": _parse_int(opts.get("defaultPort"), base.get("defaultPort")),
         "prefix": str(opts.get("prefix") if opts.get("prefix") is not None else base.get("prefix", "")),
-        "cooldown": _parse_float(opts.get("cooldown"), float(base.get("cooldown", 1.0))),
+        "cooldown": _parse_cooldown_opt(opts.get("cooldown"), base.get("cooldown", "auto")),
         "pingTimeout": _parse_float(opts.get("pingTimeout"), float(base.get("pingTimeout", 2.0))),
     }
 
@@ -218,6 +231,7 @@ def new_job(
         "pending": [server_to_job_dict(srv) for srv in servers],
         "done": [],
         "lastRequestAt": None,
+        "cooldownSeconds": None,
     }
     save_job(output_dir, job)
     return job

@@ -137,45 +137,59 @@ jobs:
           path: release-assets
           merge-multiple: true
 
-      - name: Upload unsigned Windows binary for SignPath
-        id: upload-unsigned-win
-        env:
-          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
-        if: env.SIGNPATH_API_TOKEN != ''
-        uses: actions/upload-artifact@v4
-        with:
-          name: ProtonWG-Studio-Windows-x64-unsigned
-          path: release-assets/ProtonWG-Studio-Windows-x64.exe
-
       - name: Sign Windows binary via SignPath
         env:
           SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
-        if: env.SIGNPATH_API_TOKEN != ''
-        uses: signpath/github-action-submit-signing-request@v3
-        with:
-          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
-          organization-id: '84690765-08d3-4970-a5cc-dcaf9a4875bf'
-          project-slug: 'protonwg-studio'
-          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG || 'test-signing' }}
-          github-artifact-id: ${{ steps.upload-unsigned-win.outputs.artifact-id }}
-          wait-for-completion: true
-          output-artifact-directory: signed-win
-
-      - name: Replace release Windows binary with signed binary
-        env:
-          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_ORG_ID: ${{ vars.SIGNPATH_ORG_ID || '84690765-08d3-4970-a5cc-dcaf9a4875bf' }}
+          SIGNPATH_PROJECT_SLUG: ${{ vars.SIGNPATH_PROJECT_SLUG || 'protonwg-studio' }}
+          SIGNPATH_POLICY_SLUG: ${{ vars.SIGNPATH_POLICY_SLUG || 'test-signing' }}
         if: env.SIGNPATH_API_TOKEN != ''
         run: |
-          SIGNED_EXE=$(find signed-win -type f -name 'ProtonWG-Studio-Windows-x64.exe' | head -n 1)
-          if [ -z "$SIGNED_EXE" ]; then
-            SIGNED_EXE=$(find signed-win -type f -name '*.exe' | head -n 1)
-          fi
-          if [ -z "$SIGNED_EXE" ]; then
-            echo "Signed executable not found in signed-win:"
-            ls -laR signed-win
+          set -euo pipefail
+          API_BASE="https://app.signpath.io/API/v1/${SIGNPATH_ORG_ID}/SigningRequests"
+          CREATE_RESP=$(curl -fsS -X POST "$API_BASE" \
+            -H "Authorization: Bearer ${SIGNPATH_API_TOKEN}" \
+            -F "ProjectSlug=${SIGNPATH_PROJECT_SLUG}" \
+            -F "SigningPolicySlug=${SIGNPATH_POLICY_SLUG}" \
+            -F "Description=GitHub Actions release ${GITHUB_REF_NAME} (${GITHUB_SHA})" \
+            -F "Artifact=@release-assets/ProtonWG-Studio-Windows-x64.exe")
+          REQ_ID=$(echo "$CREATE_RESP" | jq -r '.signingRequestId // empty')
+          if [ -z "$REQ_ID" ]; then
+            echo "Failed to parse signingRequestId from SignPath response: $CREATE_RESP"
             exit 1
           fi
-          cp -f "$SIGNED_EXE" release-assets/ProtonWG-Studio-Windows-x64.exe
+          echo "Created SignPath signing request: $REQ_ID"
+
+          STATUS=""
+          SIGNED_URL=""
+          for i in $(seq 1 60); do
+            STATUS_RESP=$(curl -fsS -H "Authorization: Bearer ${SIGNPATH_API_TOKEN}" "${API_BASE}/${REQ_ID}")
+            STATUS=$(echo "$STATUS_RESP" | jq -r '.status // empty')
+            IS_FINAL=$(echo "$STATUS_RESP" | jq -r '.isFinalStatus // false')
+            WEB_LINK=$(echo "$STATUS_RESP" | jq -r '.webLink // empty')
+            echo "Poll #${i}: status=${STATUS} isFinalStatus=${IS_FINAL} ${WEB_LINK}"
+            if [ "$IS_FINAL" = "true" ]; then
+              SIGNED_URL=$(echo "$STATUS_RESP" | jq -r '.signedArtifactLink // empty')
+              break
+            fi
+            sleep 5
+          done
+
+          if [ "$STATUS" != "Completed" ]; then
+            echo "SignPath signing did not complete successfully (final status: ${STATUS})"
+            exit 1
+          fi
+
+          if [ -z "$SIGNED_URL" ]; then
+            SIGNED_URL="${API_BASE}/${REQ_ID}/SignedArtifact"
+          fi
+
+          curl -fsSL -H "Authorization: Bearer ${SIGNPATH_API_TOKEN}" \
+            -o release-assets/ProtonWG-Studio-Windows-x64.exe.signed \
+            "$SIGNED_URL"
+
+          python3 -c "p='release-assets/ProtonWG-Studio-Windows-x64.exe.signed'; assert open(p,'rb').read(2)==b'MZ', 'Invalid PE header'; print('Verified signed PE binary size:', len(open(p,'rb').read()))"
+          mv -f release-assets/ProtonWG-Studio-Windows-x64.exe.signed release-assets/ProtonWG-Studio-Windows-x64.exe
 
       - name: Generate SHA256 checksums
         run: |

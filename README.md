@@ -2,6 +2,8 @@
 
 Cross-platform desktop GUI & CLI utility for scanning reachable ProtonVPN servers and generating WireGuard (`.conf`) configurations with real `ICMP`, `TCP`, and `WireGuard UDP Handshake` verification.
 
+![ProtonWG Studio Dashboard](docs/screenshots/dashboard.png)
+
 ## Features
 - **Zero-Setup Pure-Python Auth**: Verifies Proton's `Ed25519` SRP modulus signature directly in Python (`cryptography`) — no `GnuPG` or `Git` installation required on Windows, macOS, or Linux.
 - **OS Keyring Auto-Restore**: Stores Proton session tokens and API proxy settings securely in Windows Credential Manager, macOS Keychain, or Linux SecretService (with JSON fallback) and restores sessions automatically on launch.

@@ -44,6 +44,7 @@ def main() -> int:
     parser.add_argument("--port", type=int, default=0, help="Local port for the backend server (0 = auto)")
     parser.add_argument("--check", action="store_true", help="Verify bundled server starts and serves UI, then exit")
     args = parser.parse_args()
+    fastapi_app.state.self_check = args.check
 
     port = args.port or _find_free_port()
     url = f"http://127.0.0.1:{port}"
@@ -91,7 +92,7 @@ def main() -> int:
             url=url,
             width=1440,
             height=900,
-            min_size=(1100, 720),
+            min_size=(360, 520),
         )
         webview.start()
     except Exception as exc:

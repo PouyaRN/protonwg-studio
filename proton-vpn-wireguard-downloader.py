@@ -2,18 +2,7 @@
 Download WireGuard configs for ProtonVPN servers: all servers your plan can use (paid plans, the default
 for them) or the free servers only (free accounts, the default for them). See --servers.
 
-Setup (Linux):
-    python3 -m venv proton-vpn-wireguard-downloader
-    cd proton-vpn-wireguard-downloader && source bin/activate
-    # copy this script here, then fetch Proton's libraries:
-    wget "https://github.com/ProtonVPN/python-proton-core/archive/refs/tags/v0.2.0.zip" -O core.zip
-    wget "https://github.com/ProtonVPN/python-proton-vpn-logger/archive/refs/tags/v0.2.1.zip" -O logger.zip
-    wget "https://github.com/ProtonVPN/python-proton-vpn-api-core/archive/refs/tags/v0.32.2.zip" -O apicore.zip
-    unzip core.zip && unzip logger.zip && unzip apicore.zip
-    cp -a python-proton-core-0.2.0/proton .
-    cp -a python-proton-vpn-logger-0.2.1/proton .
-    cp -a python-proton-vpn-api-core-0.32.2/proton .
-    pip install bcrypt pynacl cryptography distro jinja2 aiohttp pyopenssl python-gnupg requests
+Run setup.ps1 or setup.sh in the Studio checkout. Keep core/ and proton/ next to this script.
 
 Run with --help for all options and a typical workflow.
 """
@@ -32,7 +21,6 @@ import re
 import base64
 import hashlib
 import hmac
-import json
 import struct
 import subprocess
 import random
@@ -43,6 +31,11 @@ from typing import cast
 from pathlib import Path
 from datetime import datetime, timezone
 
+from core import __version__
+from core.configs import config_files, expiry_comment, expiry_state, expiry_timestamp, validate_stem
+from core.jobs import load_job, save_job
+from core.scanner import score_server
+from core.selection import SERVER_TYPES, country_codes, matches_types
 from proton.vpn.session.servers.types import ServerFeatureEnum
 from proton.loader import Loader
 from proton.session.transports.aiohttp import AiohttpTransport
@@ -220,30 +213,7 @@ def getTcpPorts(spec: str, clientConfig=None) -> list:
     return ports
 
 
-SCORE_UDP_PORT = 20        # points for a WireGuard UDP port that answered (what WireGuard really uses)
-SCORE_TCP_PORT = 10        # points for a TCP port that answered
-SCORE_ICMP = 5             # points if ICMP echo answered
-SCORE_HALF_LATENCY = 250.0  # a port answering in this many ms counts for half its points
-
-SCORE_EXPLAIN = (f"score = every answering port adds points, scaled down by its latency: UDP port {SCORE_UDP_PORT}, "
-                 f"TCP port {SCORE_TCP_PORT}, ICMP {SCORE_ICMP} (100 ms keeps ~70%, {SCORE_HALF_LATENCY:.0f} ms keeps 50%, 500 ms keeps ~33%)")
-
-
-def latencyFactor(ms: float) -> float:
-    return 1.0 / (1.0 + ms / SCORE_HALF_LATENCY)
-
-
-def scoreServer(udpPorts=None, tcpPorts=None, icmpRtt=None) -> int:
-    """
-    Connectivity score from ALL ping types: {port: ms} for UDP and TCP, ms for ICMP (None = no answer / not tested).
-    More answering ports and lower latencies = higher score. UDP is only known after a key was registered.
-    """
-    total = sum(SCORE_UDP_PORT * latencyFactor(ms) for ms in (udpPorts or {}).values())
-    total += sum(SCORE_TCP_PORT * latencyFactor(ms) for ms in (tcpPorts or {}).values())
-    if (icmpRtt is not None):
-        total += SCORE_ICMP * latencyFactor(icmpRtt)
-    return round(total)
-
+SCORE_EXPLAIN = "Scores combine port responses, latency and server load. Higher is better."
 
 # --- UDP ping -------------------------------------------------------------------------------------------------
 # A WireGuard server never answers random UDP packets: it only answers a valid handshake from a key it knows.
@@ -438,6 +408,7 @@ async def pingIps(ips, method: str, timeout: float, ports: list) -> dict:
 
 
 class InternalServerItem:
+    expires_at: int | None = None
     name: str
     deviceName: str
     tier: int = 0  # 0 = free server, 2 = plus server, and so on
@@ -509,17 +480,12 @@ class ProtonVpnConfigDownloader:
 
         response = await session.async_api_request("/api/vpn/v1/certificate/key/EC")
 
-        self.logger.debug(f"key pair response: {response}")
-
         if ((not "PrivateKey" in response) or (not "PublicKey" in response)):
             return []
 
         privateKey = response["PrivateKey"].split("\n")[1]
         publicKey = response["PublicKey"].split("\n")[1]
         privateKeyWireguard = self.getPrivateX25519(privateKey)
-
-        self.logger.debug(f"got private key: {privateKey} to wireguard format: {privateKeyWireguard}")
-        self.logger.debug(f"got public key: {publicKey}")
 
         return [ publicKey,  privateKeyWireguard ]
 
@@ -531,6 +497,7 @@ class ProtonVpnConfigDownloader:
         name does come up more than once.) Note: wg-quick uses the file name as the interface name, which
         Linux limits to 15 characters, so long names (ie with a port or number suffix) need renaming there.
         """
+        validate_stem(name)
         directory.mkdir(parents = True, exist_ok = True)
 
         number = 1
@@ -574,7 +541,7 @@ class ProtonVpnConfigDownloader:
 # Key for {serverDeviceName}
 # Session only = {session}
 # Serial Number = {serialnumber}
-# Non-standard ports = {safemode}
+{expiration}# Non-standard ports = {safemode}
 # NetShield = {netshieldlevel}
 # Moderate NAT = {moderatenat}
 # NAT-PMP (Port Forwarding) = {portforwarding}
@@ -595,6 +562,7 @@ AllowedIPs = 0.0.0.0/0
                 serverDeviceName = server.deviceName,
                 session = args.session,
                 serialnumber = serialNumber,
+                expiration = expiry_comment(server.expires_at),
                 safemode = args.safemode,
                 netshieldlevel = args.netshieldlevel,
                 moderatenat = args.moderatenat,
@@ -625,7 +593,6 @@ AllowedIPs = 0.0.0.0/0
             endpoints += "".join(f"# Endpoint = {server.entryIp}:{port}\n" for port in ports[1:])
 
         configText = render(endpoints)
-        self.logger.debug(f"Config file contents: {configText}")
         path = self.writeNewConfigFile(Path(args.dir), server.deviceName, configText)
         print(f"file: {path}")
 
@@ -638,7 +605,7 @@ AllowedIPs = 0.0.0.0/0
                 "peerIp": server.entryIp,
                 "peerPublicKey": server.publicKey,
                 "platform": "Linux",
-                "SafeMode": args.netshieldlevel,
+                "SafeMode": args.safemode,
                 "SplitTCP": args.accelerator,
                 "PortForwarding": args.portforwarding,
                 "RandomNAT": not args.moderatenat,
@@ -652,13 +619,10 @@ AllowedIPs = 0.0.0.0/0
             body["Mode"] = "persistent"
             body["ExpirationTime"] = (round(datetime.now(timezone.utc).timestamp()) + (args.expirehours * 60 * 60))
 
-        self.logger.debug(f"Registration request: {body}")
-
         response = await session.async_api_request("/api/vpn/v1/certificate", jsondata = body)
-
-        self.logger.debug(f"Registration response: {response}")
-
-        if ("SerialNumber" in response):
+        expires = response.get("ExpirationTime") or body.get("ExpirationTime")
+        server.expires_at = int(expires) if expires and not args.session else None
+        if (response.get("SerialNumber")):
             return response["SerialNumber"]
 
         return ""
@@ -704,7 +668,7 @@ AllowedIPs = 0.0.0.0/0
             server.portsTested = result["tested"]
             server.icmpOk = result["icmp"]
             server.icmpRtt = result["icmpRtt"]
-            server.score = scoreServer(None, server.openPorts, server.icmpRtt if server.icmpOk else None)
+            server.score = score_server(None, server.openPorts, server.icmpRtt if server.icmpOk else None, load=server.load)
             if (server.ping is None):
                 checked = (["icmp"] if args.pingmethod in ("icmp", "either") else []) + ([f"tcp {portText}"] if args.pingmethod in ("tcp", "either") else [])
                 print(f"ping: FAIL {server.deviceName} {server.entryIp} (no reply on {' / '.join(checked)})")
@@ -823,7 +787,7 @@ AllowedIPs = 0.0.0.0/0
                 server.icmpOk = info["icmpOk"]
                 server.icmpRtt = info["icmpRtt"]
                 server.openPorts = info["tcp"]
-                server.score = scoreServer(None, server.openPorts, server.icmpRtt if server.icmpOk else None)
+                server.score = score_server(None, server.openPorts, server.icmpRtt if server.icmpOk else None, load=server.load)
 
         print(f"list file: using {path} ({len(entries)} entries): {len(matched)} server(s) will be generated")
         return matched
@@ -857,7 +821,7 @@ AllowedIPs = 0.0.0.0/0
                 server.endpointPorts = confirmed or [args.port]
                 server.portSource = "tcp" if confirmed else "default"
 
-    def readExistingConfigs(self, directory: Path) -> dict:
+    def readExistingConfigs(self, directory: Path, renew_days: int = 0) -> dict:
         """
         Scan the .conf files in directory. Returns {(entry ip, server public key): {ports}}, counting both the
         active Endpoint, the commented '# Endpoint =' alternatives and the '# Ports checked =' line as covered.
@@ -866,10 +830,12 @@ AllowedIPs = 0.0.0.0/0
         if (not directory.is_dir()):
             return known
 
-        for path in directory.glob("*.conf"):
+        for path in config_files(directory):
             try:
                 text = path.read_text(encoding = "utf-8")
             except (OSError, UnicodeDecodeError):
+                continue
+            if expiry_state(expiry_timestamp(text), renew_days) in ("expired", "expiring"):
                 continue
             keyMatch = re.search(r"^\s*PublicKey\s*=\s*(\S+)", text, re.MULTILINE)
             if (not keyMatch):
@@ -909,6 +875,7 @@ AllowedIPs = 0.0.0.0/0
             and self.tierAllowed(server.tier)  # --servers free: tier 0 only, all: every tier the plan can use
             and (useList or (
                 (server.load <= args.threshold)
+                and matches_types(set(server.features), args.server_types)
                 and ((args.entrycountrycode is None or len(args.entrycountrycode) == 0) or
                      (server.entry_country in args.entrycountrycode))
                 and ((args.exitcountrycode is None or len(args.exitcountrycode) == 0) or
@@ -924,6 +891,8 @@ AllowedIPs = 0.0.0.0/0
             self.logger.debug(f"logical server: {vars(logicalServer)}")
 
             for physicalServer in logicalServer.physical_servers:
+                if not physicalServer.enabled or not physicalServer.x25519_pk or not physicalServer.entry_ip:
+                    continue
                 self.logger.debug(f"physical server: {vars(physicalServer)}")
 
                 newServer = InternalServerItem()
@@ -955,6 +924,7 @@ AllowedIPs = 0.0.0.0/0
             if (args.entrycountrycode): ignored.append("-e")
             if (args.exitcountrycode): ignored.append("-x")
             if (args.feature): ignored.append("-f")
+            if (args.server_types): ignored.append("--type")
             if (args.threshold != 100): ignored.append("--threshold")
             if (args.uniqueentryips): ignored.append("--uniqueentryips")
             if (args.lowload): ignored.append("--lowload")
@@ -1015,9 +985,11 @@ AllowedIPs = 0.0.0.0/0
         # note: --lowload below is a stable sort, so it takes priority and keeps ping order for equal loads
         if (args.ping):
             servers = await self.pingFilter(servers, args, client_config)
+            if not (args.lowload or args.lowping or args.bestscore):
+                servers.sort(key=lambda s: (-s.score, s.ping))
 
         # sort by lowest loaded servers first
-        if (args.lowload):
+        if (args.lowload or not args.ping):
             self.logger.info("Server list sorted ascending by load")
             servers.sort(key = lambda x: x.load)
             self.logger.debug(f"Server list length {len(servers)}")
@@ -1049,7 +1021,9 @@ AllowedIPs = 0.0.0.0/0
         # best score first, ties go to the lower ping. Servers without a score (--no-ping) keep their order at the end.
         # --lowload / --lowping are explicit other sort orders, so they are left alone
         sortNote = ""
-        if (args.lowload or args.lowping):
+        if not args.ping:
+            sortNote = 'Sorted by lowest load, reachability checks disabled.'
+        elif (args.lowload or args.lowping):
             sortNote = "Sorted as requested (--lowload / --lowping), not by score."
         else:
             servers = sorted(servers, key = lambda x: (x.score is None, -(x.score or 0), x.ping if x.ping is not None else float("inf")))
@@ -1157,27 +1131,16 @@ AllowedIPs = 0.0.0.0/0
 
     def saveJob(self, args, job: dict) -> None:
         """Written after every server (to a temp file first), so an interruption at any moment loses nothing."""
-        job["updated"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-        path = self.jobPath(args)
-        path.parent.mkdir(parents = True, exist_ok = True)
-        temp = path.with_name(path.name + ".tmp")
-        descriptor = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(descriptor, "w", encoding = "utf-8") as file:
-            json.dump(job, file, indent = 1)
-        os.replace(temp, path)
+        save_job(args.dir, job)
 
     def loadJob(self, args):
         path = self.jobPath(args)
         if (not path.is_file()):
             return None
-        try:
-            job = json.loads(path.read_text(encoding = "utf-8"))
-            if (job.get("version") != self.JOB_VERSION or not isinstance(job.get("pending"), list) or not isinstance(job.get("done"), list)):
-                raise ValueError("unknown format")
-            return job
-        except (OSError, ValueError, AttributeError) as e:
-            print(f"job: ignoring the unreadable job file {path} ({e}), it will be replaced")
-            return None
+        job = load_job(args.dir)
+        if job is None:
+            raise ValueError(f"Cannot read {path}. Move it aside before creating a new queue.")
+        return job
 
     def clearJob(self, args) -> None:
         try:
@@ -1207,8 +1170,7 @@ AllowedIPs = 0.0.0.0/0
         elif (sys.stdin.isatty()):
             choice = input("Continue the previous job? [Y/n]: ").strip().lower() in ("", "y", "yes")
         else:
-            print("job: not running in a terminal, so not asking: starting a NEW job (add --resume to continue the old one).")
-            return None
+            raise ValueError("Unfinished queue found. Use --resume to continue or --no-resume to discard it.")
 
         if (not choice):
             self.clearJob(args)
@@ -1217,26 +1179,22 @@ AllowedIPs = 0.0.0.0/0
         return job
 
     def serversFromJob(self, session: VPNSession, job: dict, args) -> list:
-        """The servers an unfinished job still has to do. Servers that no longer exist (or changed key) are dropped."""
+        """Check the full pending set before registering any new certificates."""
         client_config = session.client_config
         self.allowedUdpPorts = sorted(int(port) for port in client_config.wireguard_ports.udp)
 
         live = {(logical.name, physical.entry_ip, physical.x25519_pk)
-                for logical in session.server_list.logicals for physical in logical.physical_servers}
+                for logical in session.server_list.logicals if logical.enabled and self.tierAllowed(logical.tier)
+                for physical in logical.physical_servers if physical.enabled}
         done = set(job["done"])
         servers = []
-        kept = []
         for item in job["pending"]:
             server = self.serverFromDict(item)
             if (self.jobId(server.name, server.entryIp, server.publicKey) in done):
-                kept.append(item)
                 continue
             if ((server.name, server.entryIp, server.publicKey) not in live):
-                print(f"resume: WARNING {server.name} {server.entryIp} is no longer in Proton's server list (or its key changed), removed from the job")
-                continue
-            kept.append(item)
+                raise ValueError(f"{server.name} is unavailable for this account. Queue unchanged. Check your plan or retry later.")
             servers.append(server)
-        job["pending"] = kept
         return servers
 
     def warnChangedOptions(self, job: dict, args) -> None:
@@ -1374,7 +1332,7 @@ AllowedIPs = 0.0.0.0/0
         if (answered):
             server.endpointPorts = [port for port, _ in sorted(answered.items(), key = lambda item: item[1])]
             server.portSource = "udp"
-            server.score = scoreServer(answered, server.openPorts, server.icmpRtt if server.icmpOk else None)
+            server.score = score_server(answered, server.openPorts, server.icmpRtt if server.icmpOk else None, load=server.load)
             print(f"udp: OK    {server.deviceName} {server.entryIp} " + ", ".join(f"{port}:{ms:.0f}ms" for port, ms in sorted(answered.items(), key = lambda item: item[1])) + f" score={server.score}")
         else:
             print(f"udp: no answer on any of the {len(ports)} port(s) for {server.deviceName} {server.entryIp}: keeping the port(s) from the TCP test "
@@ -1408,7 +1366,7 @@ AllowedIPs = 0.0.0.0/0
             # only create a config when it adds connectivity: a different entry ip, server key or port
             # that no .conf in --dir (or earlier in this run) already covers. After --revokeall nothing counts as
             # covered, because the old configs no longer work
-            known = {} if (args.force or revoked) else self.readExistingConfigs(Path(args.dir))
+            known = {} if (args.force or revoked) else self.readExistingConfigs(Path(args.dir), args.renew_days)
             for server in servers:
                 ports = server.endpointPorts or [args.port]
                 key = (server.entryIp, server.publicKey)
@@ -1553,8 +1511,8 @@ AllowedIPs = 0.0.0.0/0
         except ValueError as e:
             raise TypeError(f"{e.args[0]} is not a valid number") from e
 
-        if (score > 100):
-            raise ValueError("threshold cannot be greater than 100")
+        if not 1 <= score <= 100:
+            raise ValueError("threshold must be between 1 and 100")
 
         return score
 
@@ -1569,11 +1527,12 @@ AllowedIPs = 0.0.0.0/0
                 epilog = HELP_EPILOG,
                 formatter_class = argparse.RawDescriptionHelpFormatter)
 
+            parser.add_argument("--version", action="version", version=f"ProtonWG Studio {__version__}")
             account = parser.add_argument_group("account and connection")
             account.add_argument("-u", "--username", metavar = "USER", help = "Username for proton vpn account. If omitted: PROTON_USERNAME env var, then script constant, then prompt", default = None)
             account.add_argument("-p", "--password", metavar = "PASSWORD", help = "Password for proton vpn account (visible in shell history and ps! prefer the prompt or PROTON_PASSWORD env var)", default = None)
             account.add_argument("-y", "--proxy", metavar = "URL", help = "HTTP proxy for all requests to Proton, ie http://host:8080 or http://user:pass@host:8080. If omitted: PROTON_PROXY or HTTPS_PROXY env var, then script constant", default = None)
-            account.add_argument("-v", "--verbose", metavar = "LEVEL", help = "Verbosity level. 0 = no info or debug (default), 1 = info, 2 = debug (debug prints your private key)", default = 0, type = int)
+            account.add_argument("-v", "--verbose", metavar = "LEVEL", help = "Verbosity level. 0 = errors (default), 1 = info, 2 = debug", default = 0, type = int)
             account.add_argument("-b", "--session", help = "Create session-scoped configs. Implies --nologout so session-scoped configs stay active", action = "store_true")
             account.add_argument("-g", "--nologout", help = "Do not log out of session. ie keep existing session-scoped configs active", action = "store_true")
 
@@ -1591,7 +1550,10 @@ AllowedIPs = 0.0.0.0/0
 
             selection = parser.add_argument_group("server selection (ignored while a list file is in use, except --ping)")
             selection.add_argument("-e", "--entrycountrycode", metavar = "CODE", help = "Country code for entry server. Can specify multiple", action = "append")
-            selection.add_argument("-x", "--exitcountrycode", metavar = "CODE", help = "Country code for exit server. Can specify multiple", action = "append")
+            selection.add_argument("-x", "--exitcountrycode", "--country", metavar="CODE", action="append",
+                                   help="Exit countries, comma separated or repeated (e.g. NL,SE)")
+            selection.add_argument("--type", dest="server_types", action="append", default=[], metavar="TYPE",
+                                   help="Match any server type, comma separated or repeated: " + ", ".join(SERVER_TYPES))
             selection.add_argument("-f", "--feature", metavar = "FEATURE", help = "Require a server feature. Secure-core, Tor, P2P, Ipv6 or Streaming. Can specify multiple", action = "append")
             selection.add_argument("-j", "--threshold", help = "Select servers where load is below the score (1-100)", type = self.parseThreshold, default = 100, metavar = "SCORE")
             selection.add_argument("-1", "--uniqueentryips", help = "Filter to include only a single instance of each entry ip address", action = "store_true")
@@ -1610,6 +1572,7 @@ AllowedIPs = 0.0.0.0/0
             ping.add_argument("--bestscore", help = "Sort reachable servers by highest score first (implies --ping); ties go to the lower ping. Use with --limit. " + SCORE_EXPLAIN.replace("%", "%%"), action = "store_true")
 
             limits = parser.add_argument_group("rate limiting and expiry")
+            limits.add_argument("--renew-days", type=int, default=0, help="Treat configs expiring within N days as uncovered. Old files are kept.")
             limits.add_argument("--cooldown", metavar = "MINUTES", help = "Minutes to wait between each certificate request, ie 5 or 0.5. Default 1, use 0 for no waiting. Helps avoid HTTP 429 'Too many certificates'", type = float, default = 1)
             limits.add_argument("--revokeall", help = "BEFORE generating, revoke ALL persistent certificates (WireGuard keys/configs) on the account, also ones made on the Proton website. Asks for confirmation when run in a terminal. Config files already on disk stop working, and nothing counts as 'already covered' afterwards. If Proton refuses, nothing is generated", action = "store_true")
             limits.add_argument("--revokecooldown", metavar = "SECONDS", help = "Seconds to wait between revoke requests. Default: one sixth of --cooldown (10 seconds with the default 1 minute)", type = float, default = None)
@@ -1619,7 +1582,7 @@ AllowedIPs = 0.0.0.0/0
             wireguard = parser.add_argument_group("WireGuard config options")
             wireguard.add_argument("-t", "--port", metavar = "PORT", help = "Default WireGuard UDP port, checked against the list Proton returns for your account (normally 443, 88, 1224, 51820, 500, 4500). Default: 51820 if allowed, else 443, else the first allowed port. Used for the Endpoint when no TCP-confirmed port is available", default = None, type = int)
             wireguard.add_argument("--endpointports", metavar = "PORTS", help = "WireGuard UDP ports to write into each config: 'auto' (default) uses the allowed WireGuard ports that also answered the TCP test, or give a list like 443,51820 (first = active Endpoint, the rest are commented alternatives)", default = "auto")
-            wireguard.add_argument("-s", "--netshieldlevel", metavar = "LEVEL", help = "Enable NetShield. 0 = No (default), 1 = Block malware, 2 = Block malware, ads and trackers", default = 0)
+            wireguard.add_argument("-s", "--netshieldlevel", type=int, choices=(0, 1, 2), help="NetShield DNS level", default=0)
             wireguard.add_argument("-a", "--safemode", help = "Enable safe mode / non-standard ports", action = "store_true")
             wireguard.add_argument("-n", "--moderatenat", help = "Enable moderate NAT", action = "store_true")
             wireguard.add_argument("-o", "--portforwarding", help = "Enable natpmp port forwarding", action = "store_true")
@@ -1630,6 +1593,14 @@ AllowedIPs = 0.0.0.0/0
             # validate options first so a typo does not cost you a password prompt
             try:
                 args.features = self.parseFeatures(args.feature)
+                validate_stem(args.prefix)
+                args.entrycountrycode = country_codes(args.entrycountrycode)
+                args.exitcountrycode = country_codes(args.exitcountrycode)
+                args.server_types = [name.strip().lower() for group in args.server_types for name in group.split(",")]
+                if not set(args.server_types).issubset(SERVER_TYPES):
+                    parser.error("Choose server types from " + ", ".join(SERVER_TYPES))
+                if args.renew_days < 0 or args.expirehours <= 0:
+                    parser.error("Use non-negative renewal days and a positive expiry.")
                 getTcpPorts(args.pingport)  # 'auto' is resolved later, once Proton's port list is known
                 if (args.endpointports.strip().lower() != "auto"):
                     parseEndpointPorts(args.endpointports)

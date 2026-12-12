@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 COOLDOWN_AUTO_START = 5.0
@@ -67,6 +68,8 @@ class AdaptiveCooldown:
             return
         while self.seconds < target and self.level < len(self.steps) - 1:
             self.level += 1
+        if target > self.seconds:
+            self._retry_override = min(3600.0, target)
 
 
 def parse_cooldown_seconds(spec: Any, default_seconds: float = COOLDOWN_AUTO_START) -> float:
@@ -85,8 +88,8 @@ def parse_cooldown_seconds(spec: Any, default_seconds: float = COOLDOWN_AUTO_STA
             minutes = float(text)
         except ValueError as exc:
             raise ValueError("Cooldown must be 'auto' or a non-negative number of minutes.") from exc
-    if minutes < 0:
-        raise ValueError("Cooldown cannot be negative.")
+    if not math.isfinite(minutes * 60) or minutes < 0:
+        raise ValueError("Cooldown must be a finite, non-negative number.")
     return minutes * 60.0
 
 

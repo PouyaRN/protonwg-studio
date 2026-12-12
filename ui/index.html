@@ -2,12 +2,12 @@
 <html class="dark" lang="en" dir="ltr">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>ProtonWG Studio</title>
   <link rel="icon" type="image/png" href="/ui/assets/icon.png" />
   <link rel="stylesheet" href="/ui/assets/styles.css" />
 </head>
-<body class="bg-slate-50 text-slate-900 dark:bg-obsidian-900 dark:text-slate-100 antialiased selection:bg-proton-500/30 h-screen overflow-hidden flex">
+<body>
 
   <!-- Inline Offline SVG Icon Sprite -->
   <svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true">
@@ -103,592 +103,223 @@
       <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>
       <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
     </symbol>
+    <symbol id="ic-menu" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2">
+      <path d="M3 7h18M3 16h12"/>
+    </symbol>
   </svg>
-
-  <!-- Left Sidebar -->
-  <aside class="w-60 shrink-0 bg-white dark:bg-obsidian-950 border-e border-slate-200 dark:border-obsidian-700/80 flex flex-col justify-between">
-    <div class="p-4">
-      <div class="flex items-center gap-3 mb-6 px-1">
-        <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-proton-500 to-indigo-700 flex items-center justify-center shadow-lg shadow-proton-500/25 text-white shrink-0">
-          <svg class="icon" aria-hidden="true"><use href="#ic-shield_lock"></use></svg>
-        </div>
-        <div>
-          <div class="font-bold text-sm tracking-tight leading-tight">ProtonWG Studio</div>
-          <div class="text-[11px] text-slate-500 dark:text-slate-400">WireGuard Utility</div>
-        </div>
-      </div>
-
-      <nav class="space-y-1">
-        <button type="button" data-nav="scanner" class="nav-btn w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-xs font-medium transition-colors">
-          <svg class="icon" aria-hidden="true"><use href="#ic-radar"></use></svg>
-          <span>Server Scanner</span>
-        </button>
-        <button type="button" data-nav="configs" class="nav-btn w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-xs font-medium transition-colors">
-          <svg class="icon" aria-hidden="true"><use href="#ic-qr_code_2"></use></svg>
-          <span>Generated Configs &amp; QR</span>
-        </button>
-        <button type="button" data-nav="certs" class="nav-btn w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-xs font-medium transition-colors">
-          <svg class="icon" aria-hidden="true"><use href="#ic-verified_user"></use></svg>
-          <span>Active Certificates</span>
-        </button>
-        <button type="button" data-nav="account" class="nav-btn w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-xs font-medium transition-colors">
-          <svg class="icon" aria-hidden="true"><use href="#ic-manage_accounts"></use></svg>
-          <span>Account &amp; Proxy</span>
-        </button>
-      </nav>
+  <aside id="sidebar" aria-label="Workspace">
+    <div class="brand">
+      <span class="logo bg-proton-500"><svg class="icon" aria-hidden="true"><use href="#ic-shield_lock"></use></svg></span>
+      ProtonWG Studio
+      <button class="icon-btn mobile" id="closeMenu" aria-label="Close menu"><svg class="icon" aria-hidden="true"><use href="#ic-close"></use></svg></button>
     </div>
-
-    <div class="p-3 space-y-2.5 border-t border-slate-200 dark:border-obsidian-700/80">
-      <div class="rounded-xl bg-slate-100 dark:bg-obsidian-850 border border-slate-200 dark:border-obsidian-700 p-3 space-y-2">
-        <div class="flex items-center gap-2 text-xs font-medium">
-          <span id="sidebarAuthDot" class="w-2 h-2 rounded-full bg-rose-500 shrink-0"></span>
-          <span id="sidebarAuthText" class="truncate">Not Signed In</span>
-        </div>
-        <div id="sidebarProxyBadge" class="text-[11px] font-mono px-2 py-1 rounded bg-white dark:bg-obsidian-900 border border-slate-200 dark:border-obsidian-700 text-slate-600 dark:text-slate-300 truncate" dir="ltr">
-          Direct (No Proxy)
-        </div>
-        <p class="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
-          Pings run direct, no VPN
-        </p>
-      </div>
-
-      <button type="button" id="themeToggleBtn" class="w-full flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-obsidian-800 dark:hover:bg-obsidian-700 border border-slate-200 dark:border-obsidian-700 transition">
-        <svg id="themeIcon" class="icon" aria-hidden="true"><use href="#ic-dark_mode"></use></svg>
-        <span id="themeLabel">Dark Theme</span>
+    <nav aria-label="Main navigation">
+      <button data-nav="scanner"><svg class="icon" aria-hidden="true"><use href="#ic-radar"></use></svg>Server scanner</button>
+      <button data-nav="configs"><svg class="icon" aria-hidden="true"><use href="#ic-qr_code_2"></use></svg>Configs &amp; QR</button>
+      <button data-nav="certs"><svg class="icon" aria-hidden="true"><use href="#ic-verified_user"></use></svg>Certificates</button>
+      <button data-nav="account"><svg class="icon" aria-hidden="true"><use href="#ic-manage_accounts"></use></svg>Account &amp; proxy</button>
+    </nav>
+    <div class="side-bottom">
+      <button id="themeToggleBtn"><svg class="icon" id="themeIcon" aria-hidden="true"><use href="#ic-light_mode"></use></svg><span id="themeLabel">Light mode</span></button>
+      <button id="sidebarAccount">
+        <span id="avatar">P</span>
+        <span class="truncate"><strong id="sidebarAuthText">Sign in</strong><small id="sidebarPlan">Proton VPN</small></span>
       </button>
+      <div class="spread side-note"><span id="sidebarProxyBadge">Direct</span><span id="appVersion"></span></div>
     </div>
   </aside>
-
-  <!-- Main Workspace -->
-  <div class="flex-1 flex flex-col min-w-0 overflow-hidden">
-
-    <!-- Top Header -->
-    <header class="h-14 shrink-0 bg-white/80 dark:bg-obsidian-950/90 backdrop-blur border-b border-slate-200 dark:border-obsidian-700/80 px-5 flex items-center justify-between gap-4">
-      <h1 id="pageTitle" class="text-sm md:text-base font-semibold tracking-tight truncate">
-        Server Discovery &amp; WireGuard Generator
-      </h1>
-
-      <div class="flex items-center gap-2 shrink-0">
-        <div id="apiStatusPill" class="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-100 dark:bg-obsidian-800 border border-slate-200 dark:border-obsidian-700">
-          <span id="apiStatusDot" class="w-2 h-2 rounded-full bg-slate-400"></span>
-          <span id="apiStatusLabel">Proton API: Untested</span>
-        </div>
-
-        <button type="button" id="headerAutoDetectBtn" class="px-2.5 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-obsidian-700 hover:bg-slate-100 dark:hover:bg-obsidian-800 flex items-center gap-1.5 transition">
-          <svg class="icon" aria-hidden="true"><use href="#ic-auto_fix_high"></use></svg>
-          <span class="hidden md:inline">Auto-Detect Proxy</span>
-        </button>
-
-        <button type="button" id="headerTestApiBtn" class="px-2.5 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-obsidian-700 hover:bg-slate-100 dark:hover:bg-obsidian-800 flex items-center gap-1.5 transition">
-          <svg class="icon" aria-hidden="true"><use href="#ic-network_check"></use></svg>
-          <span class="hidden md:inline">Test API</span>
-        </button>
-
-        <button type="button" id="headerScanBtn" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-proton-500 hover:bg-proton-600 text-white shadow-sm shadow-proton-500/30 flex items-center gap-1.5 transition disabled:opacity-50">
-          <svg class="icon" aria-hidden="true"><use href="#ic-refresh"></use></svg>
-          <span>Scan Reachable Servers</span>
-        </button>
-      </div>
+  <button id="shade" class="hidden" tabindex="-1" aria-label="Close menu"></button>
+  <div id="workspace">
+    <header class="topbar">
+      <button class="icon-btn" id="menuBtn" aria-label="Toggle navigation" aria-controls="sidebar" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#ic-menu"></use></svg></button>
+      <h1 id="pageTitle">Server scanner</h1>
+      <button class="quiet desktop" id="headerAutoDetectBtn"><svg class="icon" aria-hidden="true"><use href="#ic-auto_fix_high"></use></svg>Detect proxy</button>
+      <button class="quiet" id="headerTestApiBtn" title="Test Proton API"><span id="apiStatusDot" class="dot"></span><span id="apiStatusLabel">Test API</span></button>
+      <button class="icon-btn" id="openOptions" aria-label="WireGuard settings" title="WireGuard settings"><svg class="icon" aria-hidden="true"><use href="#ic-tune"></use></svg></button>
     </header>
-
-    <!-- Toast Banner -->
-    <div id="toastBanner" class="hidden mx-5 mt-3 px-4 py-2.5 rounded-xl text-xs font-medium border flex items-center justify-between gap-3">
-      <span id="toastMessage"></span>
-      <button type="button" onclick="hideToast()" class="opacity-70 hover:opacity-100" aria-label="Dismiss notification">
-        <svg class="icon" aria-hidden="true"><use href="#ic-close"></use></svg>
-      </button>
-    </div>
-
-    <!-- VIEW 1: SERVER SCANNER -->
-    <main id="view-scanner" class="view-section flex-1 flex flex-col lg:flex-row gap-4 p-4 min-h-0 overflow-hidden">
-      <!-- Left/Center Discovery Table -->
-      <section class="flex-1 min-w-0 bg-white dark:bg-obsidian-850 border border-slate-200 dark:border-obsidian-700/80 rounded-xl flex flex-col overflow-hidden">
-        <!-- Filters -->
-        <div class="p-3.5 border-b border-slate-200 dark:border-obsidian-700/80 space-y-2.5">
-          <!-- Row 1: Search, Entry Country, Exit Country, Plan, Sort -->
-          <div class="flex flex-wrap items-center gap-2">
-            <div class="relative flex-1 min-w-[160px]">
-              <svg class="icon absolute start-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" aria-hidden="true"><use href="#ic-search"></use></svg>
-              <input id="filterSearch" type="text" placeholder="Filter by server name, IP, or country..."
-                autocapitalize="none" autocorrect="off" spellcheck="false"
-                class="w-full ps-8 pe-3 py-1.5 text-xs rounded-lg bg-slate-50 dark:bg-obsidian-900 border-slate-200 dark:border-obsidian-700 focus:border-proton-500 focus:ring-proton-500" />
-            </div>
-
-            <select id="filterCountry" aria-label="Entry country" class="text-xs rounded-lg py-1.5 px-2.5 bg-slate-50 dark:bg-obsidian-900 border-slate-200 dark:border-obsidian-700 focus:border-proton-500 focus:ring-proton-500">
-              <option value="">Entry: All</option>
+    <main id="view-scanner" class="view-section">
+      <div id="discovery">
+        <div id="resumeJobBanner" class="notice hidden">
+          <div><strong>Unfinished queue</strong><p id="resumeJobSummary"></p></div>
+          <div class="row"><button id="resumeJobBtn" class="primary"><svg class="icon" aria-hidden="true"><use href="#ic-play_arrow"></use></svg>Resume</button><button id="discardJobBtn">Discard</button></div>
+        </div>
+        <div class="spread results-tools hidden" id="resultsTools">
+          <label class="row"><input id="selectAllCheckbox" type="checkbox" aria-label="Select all visible servers"><span id="visibleCount"></span></label>
+          <div class="row">
+            <button id="clearSelection" class="quiet hidden">Clear</button>
+            <button id="selectTop" class="outline">Top 15</button>
+            <select id="filterSort" aria-label="Sort servers">
+              <option value="bestscore">Best score</option>
+              <option value="lowping">Lowest ping</option>
+              <option value="lowload">Lowest load</option>
             </select>
-
-            <select id="filterExitCountry" aria-label="Exit country" class="text-xs rounded-lg py-1.5 px-2.5 bg-slate-50 dark:bg-obsidian-900 border-slate-200 dark:border-obsidian-700 focus:border-proton-500 focus:ring-proton-500">
-              <option value="">Exit: All</option>
-            </select>
-
-            <select id="filterTier" aria-label="Server plan tier" class="text-xs rounded-lg py-1.5 px-2.5 bg-slate-50 dark:bg-obsidian-900 border-slate-200 dark:border-obsidian-700 focus:border-proton-500 focus:ring-proton-500">
-              <option value="auto">Plan: Auto</option>
-              <option value="all">All Plan Servers</option>
-              <option value="free">Free Only</option>
-            </select>
-
-            <select id="filterSort" aria-label="Sort servers" class="text-xs rounded-lg py-1.5 px-2.5 bg-slate-50 dark:bg-obsidian-900 border-slate-200 dark:border-obsidian-700 focus:border-proton-500 focus:ring-proton-500">
-              <option value="bestscore">Sort: Best Score</option>
-              <option value="lowping">Sort: Lowest Ping</option>
-              <option value="lowload">Sort: Lowest Load</option>
-            </select>
-          </div>
-
-          <!-- Row 2: Features, Ping Method, Unique IPs -->
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="flex flex-wrap items-center gap-1.5">
-              <button type="button" data-feat="p2p" class="feat-chip px-2.5 py-1 rounded-full text-[11px] font-medium border border-slate-200 dark:border-obsidian-700 bg-slate-100 dark:bg-obsidian-900 text-slate-600 dark:text-slate-300 transition">P2P</button>
-              <button type="button" data-feat="streaming" class="feat-chip px-2.5 py-1 rounded-full text-[11px] font-medium border border-slate-200 dark:border-obsidian-700 bg-slate-100 dark:bg-obsidian-900 text-slate-600 dark:text-slate-300 transition">Streaming</button>
-              <button type="button" data-feat="secure-core" class="feat-chip px-2.5 py-1 rounded-full text-[11px] font-medium border border-slate-200 dark:border-obsidian-700 bg-slate-100 dark:bg-obsidian-900 text-slate-600 dark:text-slate-300 transition">Secure-Core</button>
-              <button type="button" data-feat="tor" class="feat-chip px-2.5 py-1 rounded-full text-[11px] font-medium border border-slate-200 dark:border-obsidian-700 bg-slate-100 dark:bg-obsidian-900 text-slate-600 dark:text-slate-300 transition">Tor</button>
-              <button type="button" data-feat="ipv6" class="feat-chip px-2.5 py-1 rounded-full text-[11px] font-medium border border-slate-200 dark:border-obsidian-700 bg-slate-100 dark:bg-obsidian-900 text-slate-600 dark:text-slate-300 transition">IPv6</button>
-
-              <span class="mx-1 text-slate-300 dark:text-obsidian-700">|</span>
-
-              <select id="filterPingMethod" aria-label="Ping method" class="text-[11px] rounded-full py-1 px-2.5 bg-slate-100 dark:bg-obsidian-900 border-slate-200 dark:border-obsidian-700">
-                <option value="either">ICMP + TCP</option>
-                <option value="tcp">TCP Only</option>
-                <option value="icmp">ICMP Only</option>
-              </select>
-            </div>
-
-            <label class="inline-flex items-center gap-2 cursor-pointer text-xs select-none">
-              <span class="text-slate-600 dark:text-slate-300">Unique Entry IPs Only</span>
-              <input id="filterUniqueIp" type="checkbox" checked class="sr-only peer" />
-              <div class="w-8 h-4 bg-slate-300 dark:bg-obsidian-700 peer-checked:bg-proton-500 rounded-full relative transition after:content-[''] after:absolute after:top-0.5 after:start-0.5 after:bg-white after:rounded-full after:h-3 after:w-3 after:transition-all peer-checked:after:translate-x-4"></div>
-            </label>
-          </div>
-
-          <!-- Row 3: Max Load Slider, TCP Ports, Ping Timeout -->
-          <div class="flex flex-wrap items-center gap-3 pt-0.5">
-            <div class="flex items-center gap-2.5 flex-1 min-w-[200px]">
-              <label for="filterThreshold" class="text-[11px] font-medium text-slate-600 dark:text-slate-300 whitespace-nowrap">Max Load</label>
-              <input id="filterThreshold" type="range" min="1" max="100" step="1" value="100" aria-valuetext="100%" class="pwg-slider flex-1" />
-              <output id="filterThresholdVal" for="filterThreshold" class="text-[11px] font-mono tabular-nums text-proton-400 w-10 text-end" dir="ltr">100%</output>
-            </div>
-
-            <div class="flex items-center gap-1.5">
-              <label for="filterPingPorts" class="text-[11px] font-medium text-slate-600 dark:text-slate-300 whitespace-nowrap">TCP Ports</label>
-              <input id="filterPingPorts" type="text" value="auto" placeholder="auto / 443,7770" dir="ltr"
-                autocapitalize="none" autocorrect="off" spellcheck="false"
-                class="w-28 text-[11px] font-mono rounded-lg py-1 px-2 bg-slate-50 dark:bg-obsidian-900 border-slate-200 dark:border-obsidian-700 focus:border-proton-500 focus:ring-proton-500" />
-            </div>
-
-            <div class="flex items-center gap-1.5">
-              <label for="filterPingTimeout" class="text-[11px] font-medium text-slate-600 dark:text-slate-300 whitespace-nowrap">Timeout (s)</label>
-              <input id="filterPingTimeout" type="number" min="0.5" max="15" step="0.5" value="2" dir="ltr"
-                class="w-16 text-[11px] font-mono rounded-lg py-1 px-2 bg-slate-50 dark:bg-obsidian-900 border-slate-200 dark:border-obsidian-700 focus:border-proton-500 focus:ring-proton-500" />
-            </div>
-          </div>
-
-          <!-- Scan Summary Bar -->
-          <div class="flex items-center justify-between gap-3 pt-1">
-            <div id="scanSummaryText" class="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-              Sign in and click "Scan Reachable Servers" to probe Proton servers directly on your internet.
-            </div>
-            <div class="w-36 h-1.5 rounded-full bg-slate-200 dark:bg-obsidian-900 overflow-hidden shrink-0">
-              <div id="scanProgressBar" class="h-full bg-proton-500 transition-all duration-300" style="width: 0%"></div>
-            </div>
           </div>
         </div>
-
-        <!-- Server Table -->
-        <div class="flex-1 overflow-auto">
-          <table class="w-full text-start border-collapse">
-            <thead class="sticky top-0 bg-slate-50 dark:bg-obsidian-900/95 backdrop-blur border-b border-slate-200 dark:border-obsidian-700 text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              <tr>
-                <th class="py-2.5 px-3 w-10">
-                  <input id="selectAllCheckbox" type="checkbox" aria-label="Select all visible servers" class="rounded border-slate-300 dark:border-obsidian-700 bg-transparent text-proton-500 focus:ring-proton-500" />
-                </th>
-                <th class="py-2.5 px-2 text-start">Server</th>
-                <th class="py-2.5 px-2 text-start">Entry IP</th>
-                <th class="py-2.5 px-2 text-start">Load</th>
-                <th class="py-2.5 px-2 text-start">Latency</th>
-                <th class="py-2.5 px-2 text-start">Open Ports</th>
-                <th class="py-2.5 px-3 text-end">Score</th>
-              </tr>
-            </thead>
-            <tbody id="serverTableBody" class="divide-y divide-slate-100 dark:divide-obsidian-700/50 text-xs">
-              <tr>
-                <td colspan="7" class="py-16 text-center text-slate-400 dark:text-slate-500">
-                  No servers loaded yet.
-                </td>
-              </tr>
-            </tbody>
+        <div class="server-scroll" id="serverScroll">
+          <div class="empty" id="emptyState">
+            <div class="radar"><svg class="icon" aria-hidden="true"><use href="#ic-radar"></use></svg></div>
+            <h2 id="emptyTitle">Find a Proton server</h2>
+            <p id="emptyText">Sign in to see the servers included in your plan.</p>
+            <button id="emptyAction" class="primary">Sign in to Proton</button>
+          </div>
+          <table id="serverTable" class="hidden">
+            <thead><tr><th>Server</th><th>Entry IP</th><th>Load</th><th>Latency</th><th>TCP</th><th>Score</th></tr></thead>
+            <tbody id="serverTableBody"></tbody>
           </table>
         </div>
-      </section>
-
-      <!-- Right Inspector: WireGuard Settings -->
-      <aside class="w-full lg:w-[340px] shrink-0 bg-white dark:bg-obsidian-850 border border-slate-200 dark:border-obsidian-700/80 rounded-xl flex flex-col overflow-hidden">
-        <div class="p-4 border-b border-slate-200 dark:border-obsidian-700/80 flex items-center justify-between">
-          <h2 class="text-sm font-semibold">WireGuard Options</h2>
-          <svg class="icon text-slate-400" aria-hidden="true"><use href="#ic-tune"></use></svg>
+        <div id="genProgressBox" class="notice hidden">
+          <details><summary><strong id="genStatusText"></strong> <span id="genCooldownBadge"></span></summary><pre id="genLogTail" dir="ltr"></pre></details>
+          <button id="cancelGenerateBtn" class="outline"><svg class="icon" aria-hidden="true"><use href="#ic-pause"></use></svg>Pause</button>
+          <button id="viewGenerated" class="outline hidden">View files</button>
+          <button class="icon-btn hidden" id="dismissProgress" aria-label="Dismiss progress"><svg class="icon" aria-hidden="true"><use href="#ic-close"></use></svg></button>
         </div>
-
-        <div class="flex-1 overflow-auto p-4 space-y-4">
-          <!-- NetShield -->
-          <div>
-            <label class="block text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2">
-              NetShield DNS Filter
-            </label>
-            <div class="grid grid-cols-3 gap-1 p-1 rounded-lg bg-slate-100 dark:bg-obsidian-900 border border-slate-200 dark:border-obsidian-700">
-              <button type="button" data-netshield="0" class="netshield-btn py-1.5 px-2 rounded-md text-[11px] font-medium transition whitespace-nowrap">Off</button>
-              <button type="button" data-netshield="1" class="netshield-btn py-1.5 px-2 rounded-md text-[11px] font-medium transition whitespace-nowrap">Malware</button>
-              <button type="button" data-netshield="2" class="netshield-btn py-1.5 px-2 rounded-md text-[11px] font-medium transition whitespace-nowrap">Ads + Malware</button>
+        <div class="composer">
+          <div class="row search"><svg class="icon" aria-hidden="true"><use href="#ic-search"></use></svg><input id="filterSearch" type="search" placeholder="Search servers, IPs or countries" aria-label="Search scan results" autocomplete="off" spellcheck="false"></div>
+          <div class="spread">
+            <div class="row">
+              <button id="openFilters" class="outline"><svg class="icon" aria-hidden="true"><use href="#ic-tune"></use></svg><span id="filterLabel">Filters</span></button>
+              <button id="headerScanBtn" class="outline"><svg class="icon" aria-hidden="true"><use href="#ic-refresh"></use></svg><span id="scanLabel">Scan</span></button>
+            </div>
+            <div class="row"><span id="selectedCountLabel" aria-live="polite"></span>
+              <button id="generateBtn" class="primary" disabled><svg class="icon" aria-hidden="true"><use href="#ic-download"></use></svg><span id="generateLabel">Generate</span></button>
             </div>
           </div>
-
-          <!-- Proton Feature Toggles -->
-          <div class="space-y-3">
-            <label class="flex items-center justify-between gap-3 cursor-pointer">
-              <div>
-                <div class="text-xs font-medium">NAT-PMP (Port Forwarding)</div>
-                <div class="text-[11px] text-slate-500 dark:text-slate-400">Enable port mapping for P2P</div>
-              </div>
-              <input id="optPortForwarding" type="checkbox" class="sr-only peer" />
-              <div class="w-9 h-5 shrink-0 bg-slate-300 dark:bg-obsidian-700 peer-checked:bg-proton-500 rounded-full relative transition after:content-[''] after:absolute after:top-0.5 after:start-0.5 after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-4"></div>
-            </label>
-
-            <label class="flex items-center justify-between gap-3 cursor-pointer">
-              <div>
-                <div class="text-xs font-medium">Moderate NAT</div>
-                <div class="text-[11px] text-slate-500 dark:text-slate-400">Relaxed NAT for gaming &amp; voice</div>
-              </div>
-              <input id="optModerateNat" type="checkbox" class="sr-only peer" />
-              <div class="w-9 h-5 shrink-0 bg-slate-300 dark:bg-obsidian-700 peer-checked:bg-proton-500 rounded-full relative transition after:content-[''] after:absolute after:top-0.5 after:start-0.5 after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-4"></div>
-            </label>
-
-            <label class="flex items-center justify-between gap-3 cursor-pointer">
-              <div>
-                <div class="text-xs font-medium">VPN Accelerator</div>
-                <div class="text-[11px] text-slate-500 dark:text-slate-400">Multi-core throughput boost</div>
-              </div>
-              <input id="optAccelerator" type="checkbox" checked class="sr-only peer" />
-              <div class="w-9 h-5 shrink-0 bg-slate-300 dark:bg-obsidian-700 peer-checked:bg-proton-500 rounded-full relative transition after:content-[''] after:absolute after:top-0.5 after:start-0.5 after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-4"></div>
-            </label>
-
-            <label class="flex items-center justify-between gap-3 cursor-pointer">
-              <div>
-                <div class="text-xs font-medium">Safe Mode (Non-standard ports)</div>
-                <div class="text-[11px] text-slate-500 dark:text-slate-400">Useful on restricted networks</div>
-              </div>
-              <input id="optSafeMode" type="checkbox" class="sr-only peer" />
-              <div class="w-9 h-5 shrink-0 bg-slate-300 dark:bg-obsidian-700 peer-checked:bg-proton-500 rounded-full relative transition after:content-[''] after:absolute after:top-0.5 after:start-0.5 after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-4"></div>
-            </label>
-
-            <label class="flex items-center justify-between gap-3 cursor-pointer">
-              <div>
-                <div class="text-xs font-medium">Real UDP Handshake Test</div>
-                <div class="text-[11px] text-slate-500 dark:text-slate-400">Probe WireGuard ports after registering key</div>
-              </div>
-              <input id="optUdpPing" type="checkbox" checked class="sr-only peer" />
-              <div class="w-9 h-5 shrink-0 bg-slate-300 dark:bg-obsidian-700 peer-checked:bg-proton-500 rounded-full relative transition after:content-[''] after:absolute after:top-0.5 after:start-0.5 after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-4"></div>
-            </label>
-          </div>
-
-          <!-- 2x4 Config Grid -->
-          <div class="grid grid-cols-2 gap-2.5 pt-1">
-            <div class="p-2.5 rounded-lg bg-slate-50 dark:bg-obsidian-900 border border-slate-200 dark:border-obsidian-700">
-              <label for="optSessionOnly" class="block text-[10px] uppercase tracking-wider text-slate-500 mb-1">Cert Mode</label>
-              <select id="optSessionOnly" class="w-full text-xs bg-transparent border-0 p-0 focus:ring-0 font-medium">
-                <option value="false">Persistent</option>
-                <option value="true">Session Only</option>
-              </select>
-            </div>
-
-            <div id="optExpireDaysWrap" class="p-2.5 rounded-lg bg-slate-50 dark:bg-obsidian-900 border border-slate-200 dark:border-obsidian-700 transition-opacity">
-              <label for="optExpireDays" class="block text-[10px] uppercase tracking-wider text-slate-500 mb-1">Valid (Days)</label>
-              <input id="optExpireDays" type="number" min="1" max="3650" step="1" value="365" dir="ltr" class="w-full text-xs bg-transparent border-0 p-0 focus:ring-0 font-mono" />
-            </div>
-
-            <div class="p-2.5 rounded-lg bg-slate-50 dark:bg-obsidian-900 border border-slate-200 dark:border-obsidian-700">
-              <label for="optPortFiles" class="block text-[10px] uppercase tracking-wider text-slate-500 mb-1">Output Mode</label>
-              <select id="optPortFiles" class="w-full text-xs bg-transparent border-0 p-0 focus:ring-0 font-medium">
-                <option value="false">Single .conf</option>
-                <option value="true">File per port</option>
-              </select>
-            </div>
-
-            <div class="p-2.5 rounded-lg bg-slate-50 dark:bg-obsidian-900 border border-slate-200 dark:border-obsidian-700">
-              <label for="optDefaultPort" class="block text-[10px] uppercase tracking-wider text-slate-500 mb-1">Default UDP Port</label>
-              <select id="optDefaultPort" class="w-full text-xs bg-transparent border-0 p-0 focus:ring-0 font-mono" dir="ltr">
-                <option value="">Auto (51820)</option>
-              </select>
-            </div>
-
-            <div class="p-2.5 rounded-lg bg-slate-50 dark:bg-obsidian-900 border border-slate-200 dark:border-obsidian-700">
-              <label for="optPrefix" class="block text-[10px] uppercase tracking-wider text-slate-500 mb-1">Filename Prefix</label>
-              <input id="optPrefix" type="text" placeholder="home-" maxlength="20" dir="ltr"
-                autocapitalize="none" autocorrect="off" spellcheck="false"
-                class="w-full text-xs bg-transparent border-0 p-0 focus:ring-0 font-mono" />
-            </div>
-
-            <div class="p-2.5 rounded-lg bg-slate-50 dark:bg-obsidian-900 border border-slate-200 dark:border-obsidian-700">
-              <label for="optCooldown" class="block text-[10px] uppercase tracking-wider text-slate-500 mb-1">Cooldown</label>
-              <select id="optCooldown" class="w-full text-xs bg-transparent border-0 p-0 focus:ring-0 font-medium">
-                <option value="auto" selected>Auto (5s adaptive)</option>
-                <option value="0">0 min (No wait)</option>
-                <option value="0.5">0.5 min (30s)</option>
-                <option value="1">1 min (60s)</option>
-                <option value="2">2 min (120s)</option>
-              </select>
-            </div>
-
-            <div class="col-span-2 p-2.5 rounded-lg bg-slate-50 dark:bg-obsidian-900 border border-slate-200 dark:border-obsidian-700">
-              <label for="optOutputDir" class="block text-[10px] uppercase tracking-wider text-slate-500 mb-1">Output Folder</label>
-              <input id="optOutputDir" type="text" value="./configs" dir="ltr"
-                autocapitalize="none" autocorrect="off" spellcheck="false"
-                class="w-full text-xs bg-transparent border-0 p-0 focus:ring-0 font-mono" />
-            </div>
-          </div>
-
-          <!-- Unfinished Job Resume Banner -->
-          <div id="resumeJobBanner" class="hidden p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 space-y-2">
-            <div class="flex items-center justify-between gap-2 text-xs font-semibold text-amber-500">
-              <span>Unfinished Job Saved</span>
-              <span class="font-mono text-[10px] opacity-80">.proton-job.json</span>
-            </div>
-            <p id="resumeJobSummary" class="text-[11px] text-slate-600 dark:text-slate-300 leading-snug"></p>
-            <div class="flex items-center gap-2">
-              <button type="button" id="resumeJobBtn" class="flex-1 py-1.5 px-2.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 text-[11px] font-semibold flex items-center justify-center gap-1 transition">
-                <svg class="icon" aria-hidden="true"><use href="#ic-play_arrow"></use></svg>
-                <span>Resume Queue</span>
-              </button>
-              <button type="button" id="discardJobBtn" class="py-1.5 px-2.5 rounded-lg border border-amber-500/40 hover:bg-amber-500/15 text-amber-500 text-[11px] font-medium transition">
-                Discard
-              </button>
-            </div>
-          </div>
-
-          <!-- Live Generation Progress / Logs -->
-          <div id="genProgressBox" class="hidden p-3 rounded-xl bg-slate-50 dark:bg-obsidian-900 border border-proton-500/40 space-y-2">
-            <div class="flex items-center justify-between text-xs font-medium">
-              <span id="genStatusText">Generating...</span>
-              <span id="genCooldownBadge" class="font-mono text-[11px] text-amber-500"></span>
-            </div>
-            <div id="genLogTail" class="text-[11px] font-mono text-slate-500 dark:text-slate-400 max-h-24 overflow-auto space-y-0.5" dir="ltr"></div>
-          </div>
+          <div id="scanProgressBar"></div>
         </div>
-
-        <!-- Sticky Generate Footer -->
-        <div class="p-4 border-t border-slate-200 dark:border-obsidian-700/80 bg-slate-50/70 dark:bg-obsidian-900/50 space-y-2.5">
-          <div class="flex items-center justify-between text-xs">
-            <span id="selectedCountLabel" class="font-medium text-slate-600 dark:text-slate-300">0 servers selected</span>
-            <span class="font-mono text-[11px] text-slate-400">WireGuard</span>
+        <p class="footnote" id="scanSummaryText" role="status">Reachability checks use your direct connection.</p>
+      </div>
+      <aside id="inspector" aria-label="WireGuard settings">
+        <div id="options">
+          <div class="spread"><h2>WireGuard settings</h2><button class="icon-btn" id="closeOptions" aria-label="Close settings"><svg class="icon" aria-hidden="true"><use href="#ic-close"></use></svg></button></div>
+          <div class="options-content">
+            <fieldset>
+              <legend>NetShield</legend>
+              <div class="segments">
+                <button type="button" class="chip" data-netshield="0" aria-pressed="false">Off</button>
+          <button type="button" class="chip" data-netshield="1" aria-pressed="false">Malware</button>
+          <button type="button" class="chip" data-netshield="2" aria-pressed="false">Ads + malware</button>
+              </div>
+            </fieldset>
+            <div class="switches">
+              <label class="toggle"><span>Port forwarding<small>NAT-PMP for P2P</small></span><input type="checkbox" id="optPortForwarding" role="switch"></label>
+              <label class="toggle"><span>Moderate NAT</span><input type="checkbox" id="optModerateNat" role="switch"></label>
+              <label class="toggle"><span>VPN Accelerator</span><input type="checkbox" id="optAccelerator" role="switch" checked></label>
+              <label class="toggle"><span>Safe mode<small>Non-standard ports</small></span><input type="checkbox" id="optSafeMode" role="switch"></label>
+              <label class="toggle"><span>Verify UDP ports<small>Test with a WireGuard handshake</small></span><input type="checkbox" id="optUdpPing" role="switch" checked></label>
+            </div>
+            <div class="fields">
+              <label>Certificate<select id="optSessionOnly"><option value="false">Persistent</option><option value="true">Session only</option></select></label>
+              <label id="optExpireDaysWrap">Valid for (days)<input id="optExpireDays" type="number" min="1" max="3650" step="1" value="365" dir="ltr"></label>
+              <label>Output<select id="optPortFiles"><option value="false">Single .conf</option><option value="true">File per port</option></select></label>
+              <label>UDP port<select id="optDefaultPort" dir="ltr"><option value="">Auto (51820)</option></select></label>
+              <label>File prefix<input id="optPrefix" type="text" placeholder="home-" maxlength="20" dir="ltr" spellcheck="false"></label>
+              <label>Cooldown<select id="optCooldown"><option value="auto">Adaptive (5s)</option><option value="0">No wait</option><option value="0.5">30 seconds</option><option value="1">1 minute</option><option value="2">2 minutes</option></select></label>
+              <label class="whole">Output folder<input id="optOutputDir" type="text" value="./configs" dir="ltr" spellcheck="false"></label>
+            </div>
+            <label class="toggle"><span>Skip covered servers<small>Keep local configs with more than 7 days left on this account, even if settings changed.</small></span><input type="checkbox" id="optSkipExisting" role="switch"></label>
           </div>
-
-          <button type="button" id="generateBtn" class="w-full py-2.5 px-4 rounded-xl bg-proton-500 hover:bg-proton-600 text-white text-xs font-semibold shadow-lg shadow-proton-500/25 flex items-center justify-center gap-2 transition disabled:opacity-50">
-            <svg class="icon" aria-hidden="true"><use href="#ic-download"></use></svg>
-            <span>Generate .conf Files</span>
-          </button>
-
-          <button type="button" id="cancelGenerateBtn" class="hidden w-full py-2 px-4 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-500 border border-rose-500/30 text-xs font-semibold flex items-center justify-center gap-1.5 transition">
-            <svg class="icon" aria-hidden="true"><use href="#ic-pause"></use></svg>
-            <span>Pause / Stop Generation</span>
-          </button>
-
-          <div class="grid grid-cols-2 gap-2">
-            <button type="button" onclick="switchTab('configs')" class="py-2 px-3 rounded-lg border border-slate-200 dark:border-obsidian-700 hover:bg-white dark:hover:bg-obsidian-800 text-xs font-medium flex items-center justify-center gap-1.5 transition">
-              <svg class="icon" aria-hidden="true"><use href="#ic-qr_code_2"></use></svg>
-              <span>Configs &amp; QR</span>
-            </button>
-            <a id="exportZipLinkSidebar" href="/api/configs-zip" class="py-2 px-3 rounded-lg border border-slate-200 dark:border-obsidian-700 hover:bg-white dark:hover:bg-obsidian-800 text-xs font-medium flex items-center justify-center gap-1.5 transition">
-              <svg class="icon" aria-hidden="true"><use href="#ic-folder_zip"></use></svg>
-              <span>Export ZIP</span>
-            </a>
+          <div class="options-footer">
+            <button class="outline" id="savePrefs">Save settings &amp; filters</button>
+            <button class="quiet" id="resetPrefs">Reset</button>
           </div>
         </div>
       </aside>
     </main>
-
-    <!-- VIEW 2: GENERATED CONFIGS & QR -->
-    <main id="view-configs" class="view-section hidden flex-1 p-5 overflow-auto">
-      <div class="max-w-5xl mx-auto space-y-4">
-        <div class="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 class="text-base font-semibold">Generated WireGuard Configs</h2>
-            <p class="text-xs text-slate-500 dark:text-slate-400">Preview QR codes for mobile import or re-test live UDP WireGuard handshakes.</p>
-          </div>
-          <div class="flex items-center gap-2">
-            <button type="button" id="refreshConfigsBtn" class="px-3 py-2 rounded-lg text-xs font-medium border border-slate-200 dark:border-obsidian-700 hover:bg-white dark:hover:bg-obsidian-800 flex items-center gap-1.5">
-              <svg class="icon" aria-hidden="true"><use href="#ic-refresh"></use></svg>
-              <span>Refresh</span>
-            </button>
-            <a id="exportZipLinkConfigs" href="/api/configs-zip" class="px-3.5 py-2 rounded-lg text-xs font-semibold bg-proton-500 hover:bg-proton-600 text-white flex items-center gap-1.5">
-              <svg class="icon" aria-hidden="true"><use href="#ic-folder_zip"></use></svg>
-              <span>Export ZIP</span>
-            </a>
-          </div>
-        </div>
-
-        <div id="configsGrid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3"></div>
+    <main id="view-configs" class="view-section page hidden">
+      <div class="spread wrap"><p id="configFolder"></p>
+        <div class="row"><button id="refreshConfigsBtn" class="outline"><svg class="icon" aria-hidden="true"><use href="#ic-refresh"></use></svg>Refresh</button>
+          <a id="exportZipLinkConfigs" class="btn primary" href="/api/configs-zip" download><svg class="icon" aria-hidden="true"><use href="#ic-folder_zip"></use></svg>Export ZIP</a></div>
       </div>
+      <div id="configsGrid"></div>
     </main>
-
-    <!-- VIEW 3: ACTIVE CERTIFICATES -->
-    <main id="view-certs" class="view-section hidden flex-1 p-5 overflow-auto">
-      <div class="max-w-4xl mx-auto space-y-4">
-        <div class="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 class="text-base font-semibold">Active Proton Account Certificates</h2>
-            <p class="text-xs text-slate-500 dark:text-slate-400">Persistent WireGuard keys currently registered on your ProtonVPN account.</p>
-          </div>
-          <div class="flex items-center gap-2">
-            <button type="button" id="refreshCertsBtn" class="px-3 py-2 rounded-lg text-xs font-medium border border-slate-200 dark:border-obsidian-700 hover:bg-white dark:hover:bg-obsidian-800 flex items-center gap-1.5">
-              <svg class="icon" aria-hidden="true"><use href="#ic-refresh"></use></svg>
-              <span>Refresh</span>
-            </button>
-            <button type="button" id="revokeAllCertsBtn" class="px-3.5 py-2 rounded-lg text-xs font-semibold bg-rose-600 hover:bg-rose-700 text-white flex items-center gap-1.5">
-              <svg class="icon" aria-hidden="true"><use href="#ic-delete_forever"></use></svg>
-              <span>Revoke All</span>
-            </button>
-          </div>
-        </div>
-
-        <div class="bg-white dark:bg-obsidian-850 border border-slate-200 dark:border-obsidian-700 rounded-xl overflow-hidden">
-          <table class="w-full text-start border-collapse">
-            <thead class="bg-slate-50 dark:bg-obsidian-900 border-b border-slate-200 dark:border-obsidian-700 text-[11px] uppercase text-slate-500">
-              <tr>
-                <th class="py-2.5 px-4 text-start">Device Name</th>
-                <th class="py-2.5 px-4 text-start">Serial Number</th>
-                <th class="py-2.5 px-4 text-start">Expires</th>
-                <th class="py-2.5 px-4 text-end">Action</th>
-              </tr>
-            </thead>
-            <tbody id="certsTableBody" class="divide-y divide-slate-100 dark:divide-obsidian-700/50 text-xs"></tbody>
-          </table>
-        </div>
+    <main id="view-certs" class="view-section page hidden">
+      <div class="spread wrap"><p id="certSummary">Persistent certificates on your Proton account</p>
+        <div class="row"><button id="refreshCertsBtn" class="outline"><svg class="icon" aria-hidden="true"><use href="#ic-refresh"></use></svg>Refresh</button>
+        <button id="revokeAllCertsBtn" class="danger"><svg class="icon" aria-hidden="true"><use href="#ic-delete_forever"></use></svg>Revoke all</button></div>
       </div>
+      <table id="certsTable"><thead><tr><th>Device</th><th>Serial number</th><th>Expires</th><th>Action</th></tr></thead><tbody id="certsTableBody"></tbody></table>
     </main>
-
-    <!-- VIEW 4: ACCOUNT & PROXY -->
-    <main id="view-account" class="view-section hidden flex-1 p-5 overflow-auto">
-      <div class="max-w-4xl mx-auto grid grid-cols-1 md:grid-cols-2 gap-5">
-        <!-- Proton Account Login -->
-        <section class="bg-white dark:bg-obsidian-850 border border-slate-200 dark:border-obsidian-700 rounded-xl p-5 space-y-4">
-          <div class="flex items-center justify-between gap-2">
-            <h2 class="text-sm font-semibold">ProtonVPN Account</h2>
-            <span id="accountBadge" class="text-[11px] px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-obsidian-900 text-slate-500">Offline</span>
-          </div>
-
-          <div class="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-slate-50 dark:bg-obsidian-900 border border-slate-200 dark:border-obsidian-700 text-[11px]">
-            <div class="flex items-center gap-1.5 min-w-0">
-              <svg class="icon text-emerald-500 shrink-0" aria-hidden="true"><use href="#ic-lock"></use></svg>
-              <span id="keyringBadge" class="truncate text-slate-600 dark:text-slate-300">Checking OS Keyring...</span>
-            </div>
-            <button type="button" id="restoreSessionBtn" class="hidden shrink-0 px-2 py-1 rounded bg-proton-500/15 hover:bg-proton-500/25 text-proton-400 font-medium transition">
-              Reconnect
-            </button>
-          </div>
-
-          <form id="loginForm" class="space-y-3">
-            <div>
-              <label for="loginUsername" class="block text-xs font-medium mb-1">Proton Username / Email</label>
-              <input id="loginUsername" type="text" required placeholder="user@proton.me" dir="ltr"
-                autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false"
-                class="w-full px-3 py-2.5 min-h-[38px] text-xs rounded-lg bg-slate-50 dark:bg-obsidian-900 border-slate-200 dark:border-obsidian-700 focus:border-proton-500 focus:ring-proton-500" />
-            </div>
-            <div>
-              <label for="loginPassword" class="block text-xs font-medium mb-1">Password</label>
-              <input id="loginPassword" type="password" required placeholder="••••••••••••" dir="ltr"
-                autocomplete="current-password"
-                class="w-full px-3 py-2.5 min-h-[38px] text-xs rounded-lg bg-slate-50 dark:bg-obsidian-900 border-slate-200 dark:border-obsidian-700 focus:border-proton-500 focus:ring-proton-500" />
-            </div>
-            <div class="flex items-center gap-2 pt-1">
-              <button id="loginSubmitBtn" type="submit" class="flex-1 py-2.5 px-4 rounded-xl bg-proton-500 hover:bg-proton-600 text-white text-xs font-semibold transition">
-                <span>Sign In to Proton</span>
-              </button>
-              <button id="logoutBtn" type="button" class="hidden py-2.5 px-4 rounded-xl border border-slate-200 dark:border-obsidian-700 hover:bg-slate-100 dark:hover:bg-obsidian-800 text-xs font-medium">
-                <span>Sign Out</span>
-              </button>
-            </div>
+    <main id="view-account" class="view-section page hidden">
+      <div class="account-layout">
+        <section class="card">
+          <h2>Proton account</h2>
+          <p id="accountBadge">Signed out</p>
+          <div class="row"><span id="keyringBadge"></span><button id="restoreSessionBtn" class="outline hidden">Reconnect</button></div>
+          <form id="loginForm">
+            <label>Username or email<input id="loginUsername" type="text" required placeholder="user@proton.me" dir="ltr" autocomplete="username" autocapitalize="none" spellcheck="false"></label>
+            <label>Password<input id="loginPassword" type="password" required placeholder="••••••••••" dir="ltr" autocomplete="current-password"></label>
+            <button id="loginSubmitBtn" type="submit" class="primary">Sign in to Proton</button>
           </form>
-
-          <!-- 2FA Form -->
-          <form id="twofaForm" class="hidden pt-3 border-t border-slate-200 dark:border-obsidian-700 space-y-2.5">
-            <label for="twofaCode" class="block text-xs font-medium text-amber-500">Enter 6-digit 2FA Code</label>
-            <div class="flex gap-2">
-              <input id="twofaCode" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="123456" dir="ltr"
-                class="flex-1 px-3 py-2.5 min-h-[38px] text-xs font-mono rounded-lg bg-slate-50 dark:bg-obsidian-900 border-slate-200 dark:border-obsidian-700" />
-              <button type="submit" class="px-4 py-2 rounded-lg bg-proton-500 hover:bg-proton-600 text-white text-xs font-semibold">Verify</button>
-            </div>
+          <button id="logoutBtn" class="danger hidden">Sign out</button>
+          <form id="twofaForm" class="hidden">
+            <label>Two-factor code<input id="twofaCode" type="text" required inputmode="numeric" autocomplete="one-time-code" placeholder="123456" dir="ltr"></label>
+            <button type="submit" class="primary">Verify</button>
           </form>
         </section>
-
-        <!-- Smart Proxy Settings -->
-        <section class="bg-white dark:bg-obsidian-850 border border-slate-200 dark:border-obsidian-700 rounded-xl p-5 space-y-4">
-          <div class="flex items-center justify-between">
-            <h2 class="text-sm font-semibold">API Proxy (For Restricted Networks)</h2>
-            <svg class="icon text-proton-400" aria-hidden="true"><use href="#ic-vpn_key"></use></svg>
+        <section class="card">
+          <h2>API proxy</h2>
+          <p>Only Proton API requests use this proxy. Server checks and WireGuard handshakes always run directly.</p>
+          <label>HTTP proxy URL<input id="proxyInput" type="text" placeholder="http://127.0.0.1:7890" dir="ltr" autocomplete="off" spellcheck="false"></label>
+          <div class="row wrap">
+            <button id="detectProxyBtn" class="outline"><svg class="icon" aria-hidden="true"><use href="#ic-auto_fix_high"></use></svg>Auto-detect</button><button id="testProxyBtn" class="outline"><svg class="icon" aria-hidden="true"><use href="#ic-network_check"></use></svg>Test API</button>
+            <button id="saveProxyBtn" class="primary">Apply</button><button id="clearProxyBtn" class="quiet">Use direct</button>
           </div>
-
-          <p class="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-            Only Proton API requests (login, server list, key registration) go through this HTTP proxy. Server pings and WireGuard UDP handshakes always run directly on your real internet.
-          </p>
-
-          <div>
-            <label for="proxyInput" class="block text-xs font-medium mb-1">HTTP Proxy URL (Optional)</label>
-            <input id="proxyInput" type="text" placeholder="http://127.0.0.1:7890" dir="ltr"
-              autocapitalize="none" autocorrect="off" spellcheck="false"
-              class="w-full px-3 py-2.5 min-h-[38px] text-xs font-mono rounded-lg bg-slate-50 dark:bg-obsidian-900 border-slate-200 dark:border-obsidian-700 focus:border-proton-500 focus:ring-proton-500" />
-          </div>
-
-          <div class="flex flex-wrap gap-2">
-            <button id="detectProxyBtn" type="button" class="px-3 py-2 rounded-lg border border-slate-200 dark:border-obsidian-700 hover:bg-slate-100 dark:hover:bg-obsidian-800 text-xs font-medium flex items-center gap-1.5">
-              <svg class="icon" aria-hidden="true"><use href="#ic-auto_fix_high"></use></svg>
-              <span>Auto-Detect Proxy</span>
-            </button>
-            <button id="testProxyBtn" type="button" class="px-3 py-2 rounded-lg border border-slate-200 dark:border-obsidian-700 hover:bg-slate-100 dark:hover:bg-obsidian-800 text-xs font-medium flex items-center gap-1.5">
-              <svg class="icon" aria-hidden="true"><use href="#ic-network_check"></use></svg>
-              <span>Test API</span>
-            </button>
-            <button id="saveProxyBtn" type="button" class="px-3.5 py-2 rounded-lg bg-proton-500 hover:bg-proton-600 text-white text-xs font-semibold">
-              <span>Apply</span>
-            </button>
-            <button id="clearProxyBtn" type="button" class="px-3 py-2 rounded-lg text-xs font-medium text-slate-500 hover:text-rose-500">
-              <span>Direct (Clear)</span>
-            </button>
-          </div>
-
-          <div id="detectedProxiesList" class="hidden space-y-1.5 pt-2 border-t border-slate-200 dark:border-obsidian-700">
-            <div class="text-[11px] font-semibold text-slate-500">Detected Local Proxy Ports (click to use):</div>
-            <div id="detectedProxiesChips" class="flex flex-wrap gap-1.5"></div>
-          </div>
+          <div id="detectedProxiesList" class="hidden"><p>Choose a local proxy</p><div id="detectedProxiesChips" class="row wrap"></div></div>
         </section>
       </div>
     </main>
   </div>
-
-  <!-- QR & Config Detail Modal -->
-  <div id="qrModal" class="hidden fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-    <div class="bg-white dark:bg-obsidian-850 border border-slate-200 dark:border-obsidian-700 rounded-2xl max-w-2xl w-full overflow-hidden shadow-2xl">
-      <div class="px-5 py-3.5 border-b border-slate-200 dark:border-obsidian-700 flex items-center justify-between">
-        <h3 id="modalTitle" class="text-sm font-semibold font-mono" dir="ltr">config.conf</h3>
-        <button type="button" onclick="closeQrModal()" class="text-slate-400 hover:text-slate-200" aria-label="Close modal">
-          <svg class="icon" aria-hidden="true"><use href="#ic-close"></use></svg>
-        </button>
+  <dialog id="optionsSheet" aria-label="WireGuard settings"></dialog>
+  <dialog id="filtersSheet" aria-labelledby="filterTitle">
+    <div class="spread"><h2 id="filterTitle">Scan filters</h2><button type="button" class="icon-btn" data-close aria-label="Close filters"><svg class="icon" aria-hidden="true"><use href="#ic-close"></use></svg></button></div>
+    <div class="sheet-body">
+      <div class="fields">
+        <label>Entry country<select id="filterCountry"><option value="">Any country</option></select></label>
+        <label>Exit country<select id="filterExitCountry"><option value="">Any country</option></select></label>
+        <label>Server plan<select id="filterTier"><option value="auto">Automatic</option><option value="all">All plan servers</option><option value="free">Free only</option></select></label>
+        <label>Top selection size<input id="topCount" type="number" value="15" min="1" max="10000"></label>
       </div>
-      <div class="p-5 grid grid-cols-1 md:grid-cols-2 gap-5 items-center">
-        <div class="bg-white p-4 rounded-xl border border-slate-200 flex flex-col items-center justify-center gap-2">
-          <div id="modalQrSvg" class="w-48 h-48 flex items-center justify-center"></div>
-          <span class="text-[11px] text-slate-500">Scan with WireGuard mobile app</span>
-        </div>
-        <div class="space-y-3">
-          <pre id="modalConfigText" dir="ltr" class="text-[11px] font-mono bg-slate-900 text-slate-100 p-3 rounded-xl max-h-64 overflow-auto leading-relaxed"></pre>
-          <div class="flex gap-2">
-            <button type="button" id="modalCopyBtn" class="flex-1 py-2 px-3 rounded-lg bg-proton-500 hover:bg-proton-600 text-white text-xs font-semibold flex items-center justify-center gap-1.5">
-              <svg class="icon" aria-hidden="true"><use href="#ic-content_copy"></use></svg>
-              <span>Copy Config</span>
-            </button>
-            <button type="button" onclick="closeQrModal()" class="py-2 px-4 rounded-lg border border-slate-200 dark:border-obsidian-700 text-xs font-medium">Close</button>
-          </div>
-        </div>
+      <fieldset><legend>Server types · match any</legend><div class="row wrap">
+          <button type="button" class="chip" data-type="normal" aria-pressed="false">Normal</button>
+          <button type="button" class="chip" data-type="p2p" aria-pressed="false">P2P</button>
+          <button type="button" class="chip" data-type="streaming" aria-pressed="false">Streaming</button>
+          <button type="button" class="chip" data-type="secure-core" aria-pressed="false">Secure Core</button>
+          <button type="button" class="chip" data-type="tor" aria-pressed="false">Tor</button>
+          <button type="button" class="chip" data-type="ipv6" aria-pressed="false">IPv6</button>
+      </div></fieldset>
+      <fieldset><legend>Required features · match all</legend><div class="row wrap">
+          <button type="button" class="chip" data-feat="p2p" aria-pressed="false">P2P</button>
+          <button type="button" class="chip" data-feat="streaming" aria-pressed="false">Streaming</button>
+          <button type="button" class="chip" data-feat="secure-core" aria-pressed="false">Secure Core</button>
+          <button type="button" class="chip" data-feat="tor" aria-pressed="false">Tor</button>
+          <button type="button" class="chip" data-feat="ipv6" aria-pressed="false">IPv6</button>
+      </div></fieldset>
+      <div>
+        <div class="spread"><label for="filterThreshold">Maximum load</label><output id="filterThresholdVal" for="filterThreshold">100%</output></div>
+        <input id="filterThreshold" class="pwg-slider" type="range" min="1" max="100" step="1" value="100">
       </div>
+      <label class="toggle"><span>Unique entry IPs</span><input type="checkbox" id="filterUniqueIp" role="switch" checked></label>
+      <div class="fields">
+        <label class="whole">Reachability check<select id="filterPingMethod"><option value="either">ICMP + TCP</option><option value="tcp">TCP only</option><option value="icmp">ICMP only</option><option value="none">Off · sort by load</option></select></label>
+        <label>TCP ports<input id="filterPingPorts" type="text" value="auto" placeholder="443,7770" dir="ltr" spellcheck="false"></label>
+        <label>Timeout (seconds)<input id="filterPingTimeout" type="number" min="0.5" max="15" step="0.5" value="2" dir="ltr"></label>
+      </div>
+      <p>Filters narrow the current list. Scan again to include servers outside your last scan.</p>
     </div>
+    <div class="spread"><button class="quiet" id="resetFilters">Clear filters</button><button class="primary" id="applyFilters">Done</button></div>
+  </dialog>
+  <dialog id="qrModal" aria-labelledby="modalTitle">
+    <div class="spread"><h2 id="modalTitle" dir="ltr"></h2><button type="button" class="icon-btn" data-close aria-label="Close preview"><svg class="icon" aria-hidden="true"><use href="#ic-close"></use></svg></button></div>
+    <div class="sheet-body">
+      <img id="modalQrSvg" alt="Private WireGuard import code">
+      <p>Scan with WireGuard. This code contains your private key.</p>
+      <details><summary>View configuration</summary><pre id="modalConfigText" dir="ltr"></pre></details>
+    </div>
+    <button id="modalCopyBtn" class="primary"><svg class="icon" aria-hidden="true"><use href="#ic-content_copy"></use></svg>Copy config</button>
+  </dialog>
+  <div id="toastBanner" role="status" class="hidden">
+    <span id="toastMessage"></span><button class="icon-btn" id="dismissToast" aria-label="Dismiss"><svg class="icon" aria-hidden="true"><use href="#ic-close"></use></svg></button>
   </div>
-
   <script src="/ui/app.js"></script>
 </body>
 </html>

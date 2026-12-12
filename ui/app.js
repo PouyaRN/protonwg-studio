@@ -1,845 +1,806 @@
-/* ProtonWG Studio Frontend Controller */
+/* ProtonWG Studio — offline desktop and narrow-window UI. */
+"use strict";
 
+const $ = id => document.getElementById(id);
+const all = selector => [...document.querySelectorAll(selector)];
+const mobileNav = matchMedia("(max-width: 900px)");
+const smallScreen = matchMedia("(max-width: 1149px)");
 const state = {
-  theme: localStorage.getItem("pwg_theme") || "dark",
-  tab: "scanner",
-  authenticated: false,
-  selectedFeatures: new Set(),
-  netshield: 2,
-  servers: [],
-  selectedIds: new Set(),
-  scanTimer: null,
-  genTimer: null,
-  pendingJob: null,
-  _keyringToastShown: false,
+  tab: "scanner", theme: localStorage.getItem("pwg_theme") || "dark",
+  authenticated: false, scanning: false, generating: false, scanned: false,
+  selectedIds: new Set(), servers: [], hint: "", proxy: "", netshield: 2,
+  pendingJob: null, scanTimer: null, genTimer: null,
 };
+const show = (id, visible) => $(id).classList.toggle("hidden", !visible);
+const outputDir = () => $("optOutputDir").value.trim() || "./configs";
+const folderQuery = () => "?outputDir=" + encodeURIComponent(outputDir());
 
-const $ = (id) => document.getElementById(id);
-
-function iconSvg(name, extraClass = "") {
-  const cls = extraClass ? `icon ${extraClass}` : "icon";
-  return `<svg class="${cls}" aria-hidden="true"><use href="#ic-${name}"></use></svg>`;
+function node(tag, cls = "", text = "") {
+  const el = document.createElement(tag);
+  el.className = cls;
+  el.textContent = text;
+  return el;
 }
 
-function showToast(msg, type = "info") {
-  const banner = $("toastBanner");
-  const text = $("toastMessage");
-  banner.className = "mx-5 mt-3 px-4 py-2.5 rounded-xl text-xs font-medium border flex items-center justify-between gap-3";
-  if (type === "error") {
-    banner.classList.add("bg-rose-500/10", "border-rose-500/30", "text-rose-400");
-  } else if (type === "success") {
-    banner.classList.add("bg-emerald-500/10", "border-emerald-500/30", "text-emerald-400");
-  } else {
-    banner.classList.add("bg-proton-500/10", "border-proton-500/30", "text-proton-400");
+function action(text, callback, cls = "outline", icon) {
+  const btn = node("button", cls, text);
+  btn.type = "button";
+  if (icon) {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("class", "icon");
+    svg.setAttribute("aria-hidden", "true");
+    const use = document.createElementNS(svg.namespaceURI, "use");
+    use.setAttribute("href", "#ic-" + icon);
+    svg.append(use);
+    btn.prepend(svg);
   }
-  text.textContent = msg;
-  banner.classList.remove("hidden");
-  clearTimeout(state._toastTimeout);
-  state._toastTimeout = setTimeout(hideToast, 6000);
+  btn.addEventListener("click", callback);
+  return btn;
 }
 
-function hideToast() {
-  $("toastBanner").classList.add("hidden");
+function showToast(message, type = "info") {
+  const banner = $("toastBanner");
+  // Keep feedback visible above an open native dialog.
+  (document.querySelector("dialog[open]") || document.body).append(banner);
+  banner.dataset.kind = type;
+  $("toastMessage").textContent = message;
+  show("toastBanner", true);
+  clearTimeout(state.toastTimeout);
+  state.toastTimeout = setTimeout(() => show("toastBanner", false), 5800);
 }
 
-async function api(url, opts = {}) {
-  const res = await fetch(url, {
-    headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
-    ...opts,
+async function api(path, method = "GET", payload) {
+  const res = await fetch("/api/" + path, {
+    method, headers: {"Content-Type": "application/json"},
+    body: payload === undefined ? undefined : JSON.stringify(payload),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data.detail || `HTTP ${res.status}`);
+    const detail = data.detail;
+    throw new Error(Array.isArray(detail) ? detail.map(e => e.msg).join(" · ") : detail || `HTTP ${res.status}`);
   }
   return data;
 }
 
-function applyTheme() {
-  const html = document.documentElement;
-  const useEl = $("themeIcon").querySelector("use");
-  if (state.theme === "dark") {
-    html.classList.add("dark");
-    if (useEl) useEl.setAttribute("href", "#ic-dark_mode");
-    $("themeLabel").textContent = "Dark Theme";
-  } else {
-    html.classList.remove("dark");
-    if (useEl) useEl.setAttribute("href", "#ic-light_mode");
-    $("themeLabel").textContent = "Light Theme";
+async function run(button, task) {
+  if (button) button.disabled = true;
+  try {
+    await task();
+  } catch (error) {
+    showToast(error.message, "error");
+  } finally {
+    if (button) button.disabled = false;
   }
+}
+
+function applyTheme() {
+  const dark = state.theme === "dark";
+  document.documentElement.classList.toggle("dark", dark);
+  $("themeIcon").querySelector("use").setAttribute("href", dark ? "#ic-light_mode" : "#ic-dark_mode");
+  $("themeLabel").textContent = dark ? "Light mode" : "Dark mode";
+  localStorage.setItem("pwg_theme", state.theme);
+}
+
+function toggleMenu(open) {
+  document.body.classList.toggle("nav-open", mobileNav.matches && open);
+  document.body.classList.toggle("nav-closed", !mobileNav.matches && !open);
+  $("menuBtn").setAttribute("aria-expanded", String(open));
+  show("shade", mobileNav.matches && open);
+  $("workspace").inert = mobileNav.matches && open;
+  if (mobileNav.matches) (open ? $("closeMenu") : $("menuBtn")).focus({preventScroll: true});
 }
 
 function switchTab(tab) {
   state.tab = tab;
-  document.querySelectorAll(".view-section").forEach((sec) => sec.classList.add("hidden"));
-  $(`view-${tab}`).classList.remove("hidden");
-  document.querySelectorAll(".nav-btn").forEach((btn) => {
-    const active = btn.dataset.nav === tab;
-    btn.className = active
-      ? "nav-btn w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-xs font-semibold bg-proton-500/15 text-proton-500 dark:text-proton-400 border border-proton-500/30 transition-colors"
-      : "nav-btn w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-obsidian-800 transition-colors";
+  all(".view-section").forEach(section => section.classList.toggle("hidden", section.id !== "view-" + tab));
+  all("[data-nav]").forEach(btn => {
+    if (btn.dataset.nav === tab) {
+      btn.setAttribute("aria-current", "page");
+      $("pageTitle").textContent = btn.textContent;
+    } else btn.removeAttribute("aria-current");
   });
+  if (mobileNav.matches) toggleMenu(false);
   if (tab === "configs") loadConfigs();
-  if (tab === "certs" && state.authenticated) loadCertificates();
+  if (tab === "certs") loadCertificates();
+  if (tab === "scanner") refreshPendingJob();
 }
 
-function updateSelectedCount() {
-  const count = state.selectedIds.size;
-  $("selectedCountLabel").textContent = `${count} server${count === 1 ? "" : "s"} selected`;
+function layoutOptions() {
+  if ($("optionsSheet").open) $("optionsSheet").close();
+  $("inspector").append($("options"));
 }
 
-function syncExportLinks() {
-  const outDir = ($("optOutputDir").value || "").trim() || "./configs";
-  const href = `/api/configs-zip?outputDir=${encodeURIComponent(outDir)}`;
-  document.querySelectorAll('a[href^="/api/configs-zip"]').forEach((a) => {
-    a.setAttribute("href", href);
-  });
-}
-
-function syncExpireDaysState() {
-  const sessionOnly = $("optSessionOnly").value === "true";
-  $("optExpireDays").disabled = sessionOnly;
-  $("optExpireDaysWrap").classList.toggle("opacity-50", sessionOnly);
-}
-
-function syncThresholdSlider() {
-  const slider = $("filterThreshold");
-  const val = Number(slider.value || 100);
-  slider.style.setProperty("--attr-min", slider.min || "1");
-  slider.style.setProperty("--attr-max", slider.max || "100");
-  slider.style.setProperty("--control-value", String(val));
-  slider.setAttribute("aria-valuetext", `${val}%`);
-  $("filterThresholdVal").textContent = `${val}%`;
-}
-
-function countryFlag(code) {
-  if (!code || code.length !== 2) return "";
-  const cp = [...code.toUpperCase()].map((c) => 127397 + c.charCodeAt(0));
-  return String.fromCodePoint(...cp);
-}
-
-function scoreColorClass(score) {
-  if (score === null || score === undefined) return "bg-slate-500/15 text-slate-400 border-slate-500/30";
-  if (score >= 22) return "bg-emerald-500/15 text-emerald-400 border-emerald-500/30";
-  if (score >= 14) return "bg-amber-500/15 text-amber-400 border-amber-500/30";
-  return "bg-rose-500/15 text-rose-400 border-rose-500/30";
-}
-
-function loadColorClass(load) {
-  if (load <= 45) return "bg-emerald-500";
-  if (load <= 75) return "bg-amber-500";
-  return "bg-rose-500";
-}
-
-function getFilteredServers() {
-  const q = $("filterSearch").value.trim().toLowerCase();
-  const country = $("filterCountry").value;
-  const exitCountry = $("filterExitCountry").value;
-  const threshold = Number($("filterThreshold").value || 100);
-  return state.servers.filter((s) => {
-    if (country && s.entryCountry !== country) return false;
-    if (exitCountry && s.exitCountry !== exitCountry) return false;
-    if (Number(s.load) > threshold) return false;
-    if (state.selectedFeatures.size) {
-      const feats = new Set(s.features || []);
-      for (const f of state.selectedFeatures) {
-        if (!feats.has(f)) return false;
-      }
-    }
-    if (q) {
-      const hay = `${s.name} ${s.deviceName} ${s.entryIp} ${s.entryCountry} ${s.exitCountry}`.toLowerCase();
-      if (!hay.includes(q)) return false;
-    }
-    return true;
-  });
-}
-
-function renderServerTable() {
-  const rows = getFilteredServers();
-  const tbody = $("serverTableBody");
-  if (!rows.length) {
-    tbody.innerHTML = '<tr><td colspan="7" class="py-16 text-center text-slate-400">No servers loaded yet.</td></tr>';
-    return;
+function openOptions() {
+  if (smallScreen.matches || state.tab !== "scanner") {
+    $("optionsSheet").append($("options"));
+    $("optionsSheet").showModal();
+  } else {
+    $("inspector").classList.toggle("hidden");
   }
-
-  tbody.innerHTML = rows
-    .map((s) => {
-      const checked = state.selectedIds.has(s.id) ? "checked" : "";
-      const ports = Object.keys(s.openPorts || {});
-      const portsHtml = ports.length
-        ? ports
-            .map((p) => `<span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-slate-100 dark:bg-obsidian-900 border border-slate-200 dark:border-obsidian-700">${p}</span>`)
-            .join(" ")
-        : `<span class="text-slate-400">—</span>`;
-      const pingText = s.ping !== null && s.ping !== undefined ? `${Math.round(s.ping)} ms` : "—";
-      const scoreText = s.score !== null && s.score !== undefined ? s.score : "—";
-      const exitTag =
-        s.exitCountry && s.exitCountry !== s.entryCountry
-          ? `<span class="ms-1 text-[10px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-obsidian-900 text-slate-500">→ ${s.exitCountry}</span>`
-          : "";
-      return `
-        <tr class="hover:bg-slate-50 dark:hover:bg-obsidian-800/50 transition-colors cursor-pointer" onclick="toggleServerRow('${s.id}', event)">
-          <td class="py-2.5 px-3" onclick="event.stopPropagation()">
-            <input type="checkbox" ${checked} onchange="setServerChecked('${s.id}', this.checked)" class="rounded border-slate-300 dark:border-obsidian-700 bg-transparent text-proton-500 focus:ring-proton-500" />
-          </td>
-          <td class="py-2.5 px-2 font-medium whitespace-nowrap">
-            <span class="me-1.5">${countryFlag(s.entryCountry)}</span>
-            <span>${s.name}</span>
-            ${exitTag}
-            ${s.tier === 0 ? '<span class="ms-1 text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400">FREE</span>' : ""}
-          </td>
-          <td class="py-2.5 px-2 font-mono tabular-nums text-slate-600 dark:text-slate-300" dir="ltr">${s.entryIp}</td>
-          <td class="py-2.5 px-2">
-            <div class="flex items-center gap-2">
-              <div class="w-14 h-1.5 rounded-full bg-slate-200 dark:bg-obsidian-900 overflow-hidden">
-                <div class="h-full ${loadColorClass(s.load)}" style="width: ${s.load}%"></div>
-              </div>
-              <span class="tabular-nums text-[11px]">${s.load}%</span>
-            </div>
-          </td>
-          <td class="py-2.5 px-2 font-mono tabular-nums" dir="ltr">${pingText}</td>
-          <td class="py-2.5 px-2"><div class="flex flex-wrap gap-1" dir="ltr">${portsHtml}</div></td>
-          <td class="py-2.5 px-3 text-end">
-            <span class="inline-flex items-center justify-center min-w-[28px] px-2 py-0.5 rounded-full text-[11px] font-semibold border tabular-nums ${scoreColorClass(s.score)}">${scoreText}</span>
-          </td>
-        </tr>
-      `;
-    })
-    .join("");
 }
 
-window.setServerChecked = (id, checked) => {
-  if (checked) state.selectedIds.add(id);
-  else state.selectedIds.delete(id);
-  updateSelectedCount();
-};
+function setChoices(id, choices, label, selected = $(id).value) {
+  const select = $(id);
+  select.replaceChildren(new Option(label, ""), ...choices.map(v => new Option(String(v), String(v))));
+  select.value = choices.map(String).includes(String(selected)) ? selected : "";
+}
 
-window.toggleServerRow = (id) => {
-  if (state.selectedIds.has(id)) state.selectedIds.delete(id);
-  else state.selectedIds.add(id);
-  updateSelectedCount();
-  renderServerTable();
-};
+function setCountries(data) {
+  setChoices("filterCountry", data.countries || [], "Any country");
+  setChoices("filterExitCountry", data.exitCountries || [], "Any country");
+}
+
+function updateActions() {
+  const count = state.selectedIds.size;
+  const busy = state.scanning || state.generating;
+  $("headerScanBtn").disabled = busy;
+  $("scanLabel").textContent = state.scanning ? "Scanning" : state.scanned ? "Rescan" : "Scan";
+  $("generateBtn").disabled = !count || busy || !state.authenticated;
+  $("generateLabel").textContent = count && matchMedia("(max-width: 680px)").matches ? `Generate (${count})` : "Generate";
+  $("selectedCountLabel").textContent = count ? `${count} selected` : "";
+  show("clearSelection", count > 0);
+  $("logoutBtn").disabled = busy;
+  $("resumeJobBtn").disabled = busy;
+  $("discardJobBtn").disabled = busy;
+  $("revokeAllCertsBtn").disabled = !state.authenticated || state.generating;
+  $("emptyAction").disabled = busy;
+  document.body.classList.toggle("scanning", state.scanning);
+  const rows = state.visible || [];
+  const checked = rows.filter(row => state.selectedIds.has(row.id)).length;
+  $("selectAllCheckbox").checked = !!checked && checked === rows.length;
+  $("selectAllCheckbox").indeterminate = checked > 0 && checked < rows.length;
+  $("selectAllCheckbox").disabled = !rows.length;
+}
 
 function renderPendingJob(job) {
-  state.pendingJob = job || null;
-  const banner = $("resumeJobBanner");
-  if (!job || !job.exists) {
-    banner.classList.add("hidden");
-    return;
-  }
-  banner.classList.remove("hidden");
-  $("resumeJobSummary").textContent = `${job.doneCount} of ${job.total} completed, ${job.remainingCount} remaining (updated ${job.updated || "?"}).`;
+  state.pendingJob = job;
+  show("resumeJobBanner", !!job && !state.generating);
+  if (job) $("resumeJobSummary").textContent = `${job.doneCount} of ${job.total} done · ${job.remainingCount} left`;
 }
 
 async function refreshPendingJob() {
-  const outDir = ($("optOutputDir").value || "").trim() || "./configs";
-  try {
-    const res = await api(`/api/generate/job?outputDir=${encodeURIComponent(outDir)}`);
-    renderPendingJob(res.job);
-  } catch {
-    renderPendingJob(null);
-  }
-}
-
-function populateDefaultPorts(ports) {
-  const sel = $("optDefaultPort");
-  const prev = sel.value;
-  const list = Array.isArray(ports) && ports.length ? ports : [443, 88, 1224, 51820, 500, 4500];
-  const autoPort = list.includes(51820) ? 51820 : list[0];
-  sel.innerHTML =
-    `<option value="">Auto (${autoPort})</option>` +
-    list.map((p) => `<option value="${p}">${p}</option>`).join("");
-  if (prev && list.includes(Number(prev))) {
-    sel.value = prev;
-  }
+  const query = folderQuery();
+  await run(null, async () => {
+    const {job} = await api("generate/job" + query);
+    if (query === folderQuery()) renderPendingJob(job);
+  });
 }
 
 async function refreshStatus() {
-  const st = await api("/api/status");
+  const st = await api("status");
   state.authenticated = st.authenticated;
-  $("sidebarAuthDot").className = `w-2 h-2 rounded-full shrink-0 ${st.authenticated ? "bg-emerald-500" : "bg-rose-500"}`;
-  $("sidebarAuthText").textContent = st.authenticated ? `${st.plan} • ${st.username}` : "Not Signed In";
-  $("sidebarProxyBadge").textContent = st.proxyConfigured ? `API Proxy: ${st.proxy}` : "Direct (No Proxy)";
-  $("accountBadge").textContent = st.authenticated ? `${st.plan} (${st.username})` : "Offline";
-  $("logoutBtn").classList.toggle("hidden", !st.authenticated);
-  $("headerScanBtn").disabled = !st.authenticated || st.scanning;
-
-  $("keyringBadge").textContent = st.keyringSecure ? `Secured in ${st.keyringBackend}` : `${st.keyringBackend}`;
-  $("restoreSessionBtn").classList.toggle("hidden", !(st.authenticated && st.restoreWarning));
-
-  if (st.proxy && !$("proxyInput").value) $("proxyInput").value = st.proxy;
-  if (st.outputDir && $("optOutputDir").value === "./configs") $("optOutputDir").value = st.outputDir;
-  syncExportLinks();
-  populateDefaultPorts(st.allowedUdpPorts);
-  renderPendingJob(st.pendingJob);
-
-  if (st.authenticated && st.sessionSource === "keyring" && !state._keyringToastShown) {
-    state._keyringToastShown = true;
-    showToast(`Restored saved session for ${st.username} from OS Keyring.`, "success");
+  state.proxy = st.proxy || "";
+  $("sidebarAuthText").textContent = st.authenticated ? st.username : "Sign in";
+  $("sidebarPlan").textContent = st.authenticated ? st.plan : "Proton VPN";
+  $("sidebarProxyBadge").textContent = st.proxyConfigured ? "Proxy enabled" : "Direct connection";
+  $("appVersion").textContent = "v" + st.version;
+  $("avatar").textContent = (st.username || "P").slice(0,1).toUpperCase();
+  $("accountBadge").textContent = st.authenticated ? `${st.username} · ${st.plan}` : "Signed out";
+  $("keyringBadge").textContent = st.keyringSecure ? st.keyringBackend : "Local storage · " + st.keyringBackend;
+  show("restoreSessionBtn", !!st.restoreWarning);
+  show("loginForm", !st.authenticated);
+  show("twofaForm", st.twofaRequired && !st.authenticated);
+  show("logoutBtn", st.authenticated);
+  // A masked proxy URL is display-only. Never submit it as replacement credentials.
+  $("proxyInput").placeholder = state.proxy || "http://127.0.0.1:7890";
+  const ports = st.allowedUdpPorts || [];
+  setChoices("optDefaultPort", ports, `Auto (${ports.includes(51820) ? 51820 : ports[0] || 51820})`);
+  if (!state.scanned) setCountries(st);
+  if (!state.initialized) {
+    $("optOutputDir").value = st.outputDir || "./configs";
+    state.initialized = true;
   }
-  if (st.restoreError) {
-    showToast(st.restoreError, "info");
-  } else if (st.restoreWarning) {
-    showToast(st.restoreWarning, "info");
+  if (st.restoreError || st.restoreWarning) showToast(st.restoreError || st.restoreWarning);
+  if (st.restoringSession) {
+    clearTimeout(state.refreshTimer);
+    state.refreshTimer = setTimeout(() => run(null, refreshStatus), 1000);
   }
-
-  if (st.scanning && !state.scanTimer) pollScan();
-  if (st.generating && !state.genTimer) pollGenerate();
+  if (st.scanning && !state.scanning) pollScan();
+  if (st.generating && !state.generating) pollGenerate();
+  renderServerTable();
 }
 
-async function detectLocalProxies(autoFill = false) {
-  try {
-    const data = await api("/api/proxy/detect");
-    const list = data.proxies || [];
-    const wrap = $("detectedProxiesList");
-    const chips = $("detectedProxiesChips");
-    if (!list.length) {
-      wrap.classList.add("hidden");
-      showToast("No active local proxy ports found.", "info");
-      return;
-    }
-    wrap.classList.remove("hidden");
-    chips.innerHTML = list
-      .map(
-        (p) =>
-          `<button type="button" onclick="selectDetectedProxy('${p.url}')" class="px-2.5 py-1 rounded-lg text-[11px] font-mono bg-proton-500/10 hover:bg-proton-500/20 text-proton-400 border border-proton-500/30 transition" dir="ltr">${p.url} (${p.source})</button>`
-      )
-      .join("");
-    if (autoFill) {
-      await selectDetectedProxy(list[0].url);
-    } else {
-      showToast(`Detected ${list.length} local proxy port(s).`, "success");
-    }
-  } catch (err) {
-    showToast(err.message, "error");
-  }
+function selected(group) {
+  return all(`[data-${group}][aria-pressed=true]`).map(btn => btn.dataset[group]);
 }
 
-window.selectDetectedProxy = async (url) => {
-  $("proxyInput").value = url;
-  try {
-    await api("/api/proxy/set", { method: "POST", body: JSON.stringify({ proxy: url }) });
-    await refreshStatus();
-    showToast(`Proxy set to ${url}`, "success");
-  } catch (err) {
-    showToast(err.message, "error");
-  }
-};
+function setSelected(group, values) {
+  all(`[data-${group}]`).forEach(btn => btn.setAttribute("aria-pressed", String(values.includes(btn.dataset[group]))));
+}
 
-async function testApiConnection() {
-  const proxy = $("proxyInput").value.trim() || null;
-  $("apiStatusDot").className = "w-2 h-2 rounded-full bg-amber-400 animate-pulse";
-  $("apiStatusLabel").textContent = "Testing API...";
-  try {
-    const res = await api("/api/proxy/test", { method: "POST", body: JSON.stringify({ proxy }) });
-    if (res.ok) {
-      $("apiStatusDot").className = "w-2 h-2 rounded-full bg-emerald-500";
-      $("apiStatusLabel").textContent = `Proton API: Reachable (${res.latency_ms} ms)`;
-      showToast(`Proton API OK (${res.latency_ms} ms)`, "success");
-    } else {
-      $("apiStatusDot").className = "w-2 h-2 rounded-full bg-rose-500";
-      $("apiStatusLabel").textContent = "Proton API: Unreachable";
-      showToast(`API Unreachable: ${res.error || "Timeout"}`, "error");
-    }
-  } catch (err) {
-    $("apiStatusDot").className = "w-2 h-2 rounded-full bg-rose-500";
-    $("apiStatusLabel").textContent = "Proton API: Unreachable";
-    showToast(err.message, "error");
+function scanOptions() {
+  const method = $("filterPingMethod").value;
+  return {
+    serversMode: $("filterTier").value,
+    entryCountries: [$("filterCountry").value].filter(Boolean),
+    exitCountries: [$("filterExitCountry").value].filter(Boolean),
+    serverTypes: selected("type"), features: selected("feat"),
+    threshold: Number($("filterThreshold").value), uniqueEntryIps: $("filterUniqueIp").checked,
+    pingEnabled: method !== "none", pingMethod: method === "none" ? "either" : method,
+    pingPorts: $("filterPingPorts").value.trim() || "auto",
+    pingTimeout: Number($("filterPingTimeout").value),
+    sortBy: $("filterSort").value, prefix: $("optPrefix").value.trim(),
+  };
+}
+
+function configOptions() {
+  return {
+    netshieldLevel: state.netshield, portForwarding: $("optPortForwarding").checked,
+    moderateNat: $("optModerateNat").checked, accelerator: $("optAccelerator").checked,
+    safeMode: $("optSafeMode").checked, udpPing: $("optUdpPing").checked,
+    sessionOnly: $("optSessionOnly").value === "true",
+    expireHours: Number($("optExpireDays").value) * 24,
+    portFiles: $("optPortFiles").value === "true", skipExisting: $("optSkipExisting").checked,
+    defaultPort: Number($("optDefaultPort").value) || null,
+    prefix: $("optPrefix").value.trim(), cooldown: $("optCooldown").value,
+    pingTimeout: Number($("filterPingTimeout").value), outputDir: outputDir(),
+  };
+}
+
+function syncControls() {
+  const session = $("optSessionOnly").value === "true";
+  $("optExpireDays").disabled = session;
+  $("optSkipExisting").disabled = session;
+  const slider = $("filterThreshold");
+  slider.style.setProperty("--control-value", slider.value);
+  slider.setAttribute("aria-valuetext", slider.value + "%");
+  $("filterThresholdVal").textContent = slider.value + "%";
+  const method = $("filterPingMethod").value;
+  $("filterPingPorts").disabled = method === "none" || method === "icmp";
+  if (method === "none") $("filterSort").value = "lowload";
+  $("filterSort").disabled = method === "none";
+  setSelected("netshield", [String(state.netshield)]);
+  const opts = scanOptions();
+  const count = [opts.entryCountries.length, opts.exitCountries.length, opts.threshold < 100,
+    opts.serversMode !== "auto", !opts.uniqueEntryIps, method !== "either",
+    opts.pingPorts !== "auto", opts.pingTimeout !== 2].filter(Boolean).length
+    + opts.features.length + opts.serverTypes.length;
+  $("filterLabel").textContent = count ? `Filters · ${count}` : "Filters";
+  $("selectTop").textContent = "Top " + Number($("topCount").value);
+}
+
+function restorePreferences(prefs) {
+  if (!prefs) return;
+  const {scan, config} = prefs;
+  state.theme = prefs.theme;
+  applyTheme();
+  $("topCount").value = prefs.topCount;
+  $("filterTier").value = scan.serversMode;
+  for (const [id, value] of [["filterCountry", scan.entryCountries[0]], ["filterExitCountry", scan.exitCountries[0]]]) {
+    if (value && ![...$(id).options].some(option => option.value === value)) $(id).add(new Option(value, value));
+    $(id).value = value || "";
   }
+  setSelected("type", scan.serverTypes);
+  setSelected("feat", scan.features);
+  $("filterThreshold").value = scan.threshold;
+  $("filterUniqueIp").checked = scan.uniqueEntryIps;
+  $("filterPingMethod").value = scan.pingEnabled ? scan.pingMethod : "none";
+  $("filterPingPorts").value = scan.pingPorts;
+  $("filterPingTimeout").value = scan.pingTimeout;
+  $("filterSort").value = scan.sortBy;
+  state.netshield = config.netshieldLevel;
+  for (const key of ["portForwarding","moderateNat","accelerator","safeMode","udpPing","skipExisting"]) {
+    $("opt" + key[0].toUpperCase() + key.slice(1)).checked = config[key];
+  }
+  $("optSessionOnly").value = String(config.sessionOnly);
+  $("optExpireDays").value = Math.ceil(config.expireHours / 24);
+  $("optPortFiles").value = String(config.portFiles);
+  $("optDefaultPort").value = config.defaultPort || "";
+  $("optPrefix").value = config.prefix;
+  $("optCooldown").value = String(config.cooldown);
+  $("optOutputDir").value = config.outputDir;
+  syncControls();
+}
+
+function clearFilters() {
+  setSelected("type", []);
+  setSelected("feat", []);
+  for (const id of ["filterCountry", "filterExitCountry", "filterSearch"]) $(id).value = "";
+  $("filterTier").value = "auto";
+  $("filterPingMethod").value = "either";
+  $("filterPingTimeout").value = 2;
+  $("filterPingPorts").value = "auto";
+  $("filterThreshold").value = 100;
+  $("filterUniqueIp").checked = true;
+  $("filterSort").value = "bestscore";
+  $("topCount").value = 15;
+  syncControls();
+  renderServerTable();
+}
+
+function filteredServers() {
+  const q = $("filterSearch").value.trim().toLowerCase();
+  const opts = scanOptions();
+  const rows = state.servers.filter(s => {
+    if (opts.serversMode === "free" && s.tier !== 0) return false;
+    if (opts.entryCountries.length && !opts.entryCountries.includes(s.entryCountry)) return false;
+    if (opts.exitCountries.length && !opts.exitCountries.includes(s.exitCountry)) return false;
+    if (s.load > opts.threshold) return false;
+    const features = new Set(s.features);
+    if (!features.has("secure-core") && !features.has("tor")) features.add("normal");
+    if (opts.serverTypes.length && !opts.serverTypes.some(type => features.has(type))) return false;
+    if (!opts.features.every(f => features.has(f))) return false;
+    return !q || [s.name,s.deviceName,s.entryIp,s.entryCountry,s.exitCountry].join(" ").toLowerCase().includes(q);
+  });
+  if (opts.sortBy === "lowload") rows.sort((a,b) => a.load - b.load);
+  if (opts.sortBy === "lowping") rows.sort((a,b) => (a.ping ?? Infinity) - (b.ping ?? Infinity));
+  return rows;
+}
+
+function scoreBadge(score) {
+  const value = score == null ? NaN : Number(score);
+  const color = !Number.isFinite(value) ? "" : value >= 22 ? "good" : value >= 14 ? "medium" : "low";
+  return node("span", "score " + color, color ? String(value) : "—");
+}
+
+function serverRow(s) {
+  const tr = node("tr", state.selectedIds.has(s.id) ? "selected" : "");
+  const name = node("td", "server-name");
+  const checkbox = node("input");
+  checkbox.type = "checkbox";
+  checkbox.checked = state.selectedIds.has(s.id);
+  checkbox.setAttribute("aria-label", "Select " + s.name);
+  checkbox.onchange = () => {
+    if (checkbox.checked) state.selectedIds.add(s.id);
+    else state.selectedIds.delete(s.id);
+    tr.classList.toggle("selected", checkbox.checked);
+    updateActions();
+  };
+  tr.onclick = e => { if (e.target !== checkbox) checkbox.click(); };
+  const route = node("span","route",s.name);
+  const flags = [s.entryCountry !== s.exitCountry && `${s.entryCountry} → ${s.exitCountry}`,
+    s.tier === 0 && "Free", ...(s.features || []).filter(f => f === "secure-core" || f === "tor")].filter(Boolean);
+  if (flags.length) route.append(node("small","",flags.join(" · ")));
+  const label = node("span", "row");
+  label.append(checkbox,route);
+  name.append(label);
+  const load = node("td","",s.load + "%");
+  const bar = node("span","loadbar");
+  const fill = node("i",s.load < 46 ? "bg-emerald-500" : s.load <= 75 ? "bg-amber-500" : "bg-rose-500");
+  fill.style.width = s.load + "%";
+  bar.append(fill);
+  load.prepend(bar);
+  const score = node("td");
+  score.append(scoreBadge(s.score));
+  tr.append(name,node("td","mono",s.entryIp),load,
+    node("td","",s.ping == null ? "—" : Math.round(s.ping) + " ms"),
+    node("td","mono",Object.keys(s.openPorts || {}).join(", ") || "—"),score);
+  return tr;
+}
+
+function renderServerTable() {
+  const rows = state.visible = filteredServers();
+  show("resultsTools", state.scanned && state.servers.length > 0);
+  show("serverTable", rows.length > 0);
+  show("emptyState", !rows.length);
+  $("visibleCount").textContent = `${rows.length} server${rows.length === 1 ? "" : "s"}`;
+  $("selectTop").disabled = !rows.length;
+  $("serverTableBody").replaceChildren(...rows.map(serverRow));
+  if (!rows.length) {
+    const filtered = state.servers.length > 0;
+    const [title, message, label, callback] = !state.authenticated
+      ? ["Find a Proton server","Sign in to see the servers included in your plan.","Sign in to Proton",() => switchTab("account")]
+      : state.scanning ? ["Checking servers", "Results will appear here as soon as the scan finishes."]
+      : filtered ? ["No matching servers","Try another search or clear the filters.","Clear filters",clearFilters]
+      : state.scanned ? ["No servers found",state.hint || "Adjust the filters and scan again.","Edit filters",() => $("filtersSheet").showModal()]
+      : ["Find a Proton server","Choose filters or scan the servers available on your plan.","Scan servers",startScan];
+    $("emptyTitle").textContent = title;
+    $("emptyText").textContent = message;
+    show("emptyAction", !!label);
+    $("emptyAction").textContent = label || "";
+    $("emptyAction").onclick = callback || null;
+  }
+  updateActions();
 }
 
 async function startScan() {
-  if (!state.authenticated) {
-    switchTab("account");
-    showToast("Please sign in to Proton first.", "info");
-    return;
-  }
-  const countryVal = $("filterCountry").value;
-  const exitVal = $("filterExitCountry").value;
-  const payload = {
-    serversMode: $("filterTier").value,
-    entryCountries: countryVal ? [countryVal] : [],
-    exitCountries: exitVal ? [exitVal] : [],
-    features: [...state.selectedFeatures],
-    threshold: Number($("filterThreshold").value || 100),
-    uniqueEntryIps: $("filterUniqueIp").checked,
-    pingEnabled: true,
-    pingMethod: $("filterPingMethod").value,
-    pingPorts: $("filterPingPorts").value.trim() || "auto",
-    pingTimeout: parseFloat($("filterPingTimeout").value || "2.0"),
-    sortBy: $("filterSort").value,
-    prefix: $("optPrefix").value.trim(),
-  };
+  if (!state.authenticated) return switchTab("account");
+  if (state.scanning || state.generating) return;
+  state.scanning = true;
+  updateActions();
   try {
-    await api("/api/servers/scan", { method: "POST", body: JSON.stringify(payload) });
+    await api("servers/scan", "POST", scanOptions());
+    $("filterSearch").value = "";
     pollScan();
   } catch (err) {
+    state.scanning = false;
+    updateActions();
     showToast(err.message, "error");
   }
 }
 
-function pollScan() {
-  clearInterval(state.scanTimer);
+async function pollScan() {
+  clearTimeout(state.scanTimer);
+  state.scanning = true;
+  state.scanned = false;
+  state.servers = [];
+  state.selectedIds.clear();
+  renderServerTable();
   const tick = async () => {
     try {
-      const st = await api("/api/servers/state");
-      const pct = st.total > 0 ? Math.round((st.progress / st.total) * 100) : st.phase === "done" ? 100 : 15;
-      $("scanProgressBar").style.width = `${pct}%`;
-      $("headerScanBtn").disabled = st.scanning;
-
+      const st = await api("servers/state");
       if (st.scanning) {
-        $("scanSummaryText").textContent =
-          st.phase === "pinging"
-            ? `Pinging ${st.progress} / ${st.total} IPs...`
-            : "Fetching Proton server list...";
-      } else {
-        clearInterval(state.scanTimer);
-        state.scanTimer = null;
-        if (st.error) {
-          showToast(st.error, "error");
-          $("scanSummaryText").textContent = st.error;
-        } else if (st.phase === "done") {
-          state.servers = st.servers || [];
-          const select = $("filterCountry");
-          const prev = select.value;
-          select.innerHTML =
-            `<option value="">Entry: All (${(st.countries || []).length})</option>` +
-            (st.countries || []).map((c) => `<option value="${c}">${countryFlag(c)} ${c}</option>`).join("");
-          select.value = prev;
-
-          const exitSelect = $("filterExitCountry");
-          const prevExit = exitSelect.value;
-          const exitList = st.exitCountries || st.countries || [];
-          exitSelect.innerHTML =
-            `<option value="">Exit: All (${exitList.length})</option>` +
-            exitList.map((c) => `<option value="${c}">${countryFlag(c)} ${c}</option>`).join("");
-          exitSelect.value = prevExit;
-
-          $("scanSummaryText").textContent = `${st.reachableCount} reachable • ${st.unreachableCount} unreachable`;
-          renderServerTable();
-        }
+        const pct = st.total ? 100 * st.progress / st.total : 10;
+        $("scanProgressBar").style.width = pct + "%";
+        $("scanSummaryText").textContent = st.phase === "pinging"
+          ? `Checking ${st.progress} of ${st.total} addresses…` : "Getting the server list…";
+        state.scanTimer = setTimeout(tick, 500);
+        return;
       }
-    } catch {
-      clearInterval(state.scanTimer);
-      state.scanTimer = null;
+      state.scanned = true;
+      state.hint = st.hint;
+      if (st.error) throw new Error(st.error);
+      state.servers = st.servers || [];
+      setCountries(st);
+      syncControls();
+      const tested = state.servers.some(s => s.ping != null) || st.unreachableCount;
+      $("scanSummaryText").textContent = tested
+        ? `${st.reachableCount} reachable · ${st.unreachableCount} unreachable`
+        : `${st.reachableCount} found · No reachability results`;
+    } catch (err) {
+      state.hint = err.message;
+      $("scanSummaryText").textContent = "Scan interrupted";
+      showToast(err.message, "error");
     }
+    state.scanning = false;
+    $("scanProgressBar").style.width = "0";
+    renderServerTable();
+    $("serverScroll").scrollTop = 0;
   };
-  tick();
-  state.scanTimer = setInterval(tick, 500);
+  await tick();
 }
 
-async function startGenerate() {
-  if (!state.selectedIds.size) {
-    showToast("Select at least one server first.", "info");
-    return;
-  }
-  const expireDays = Math.max(1, parseInt($("optExpireDays").value || "365", 10) || 365);
-  const rawDefaultPort = $("optDefaultPort").value;
-  const payload = {
-    serverIds: [...state.selectedIds],
-    netshieldLevel: state.netshield,
-    portForwarding: $("optPortForwarding").checked,
-    moderateNat: $("optModerateNat").checked,
-    accelerator: $("optAccelerator").checked,
-    safeMode: $("optSafeMode").checked,
-    udpPing: $("optUdpPing").checked,
-    sessionOnly: $("optSessionOnly").value === "true",
-    expireHours: expireDays * 24,
-    portFiles: $("optPortFiles").value === "true",
-    defaultPort: rawDefaultPort ? parseInt(rawDefaultPort, 10) : null,
-    prefix: $("optPrefix").value.trim(),
-    cooldown: $("optCooldown").value === "auto" ? "auto" : parseFloat($("optCooldown").value || "0"),
-    pingTimeout: parseFloat($("filterPingTimeout").value || "2.0"),
-    outputDir: $("optOutputDir").value.trim() || "./configs",
-  };
+async function startGeneration(resume = false) {
+  if (!state.authenticated) return switchTab("account");
+  if (state.generating || state.scanning) return;
+  const ids = state.visible.filter(s => state.selectedIds.has(s.id)).map(s => s.id);
+  const hidden = [...state.selectedIds].filter(id => !ids.includes(id));
+  if (!resume && hidden.length && !confirm(`Include ${hidden.length} selected servers hidden by the current filters?`)) return;
+  state.generating = true;
+  updateActions();
   try {
-    await api("/api/generate/start", { method: "POST", body: JSON.stringify(payload) });
+    const data = resume ? {outputDir:outputDir()} : {...configOptions(),serverIds:ids.concat(hidden)};
+    await api(resume ? "generate/resume" : "generate/start","POST",data);
     pollGenerate();
   } catch (err) {
+    state.generating = false;
+    updateActions();
     showToast(err.message, "error");
-  }
-}
-
-async function resumePendingJob() {
-  if (!state.authenticated) {
-    switchTab("account");
-    showToast("Please sign in to Proton first.", "info");
-    return;
-  }
-  const outDir = $("optOutputDir").value.trim() || "./configs";
-  try {
-    await api("/api/generate/resume", {
-      method: "POST",
-      body: JSON.stringify({ outputDir: outDir }),
-    });
-    $("resumeJobBanner").classList.add("hidden");
-    pollGenerate();
-  } catch (err) {
-    showToast(err.message, "error");
-  }
-}
-
-async function discardPendingJob() {
-  if (!confirm("Discard the saved unfinished job (.proton-job.json)?")) return;
-  const outDir = $("optOutputDir").value.trim() || "./configs";
-  try {
-    await api(`/api/generate/job?outputDir=${encodeURIComponent(outDir)}`, { method: "DELETE" });
-    renderPendingJob(null);
-    showToast("Saved job discarded.", "info");
-  } catch (err) {
-    showToast(err.message, "error");
+    refreshPendingJob();
   }
 }
 
 function pollGenerate() {
-  clearInterval(state.genTimer);
+  clearTimeout(state.genTimer);
+  state.generating = true;
+  renderPendingJob(null);
+  updateActions();
   const tick = async () => {
     try {
-      const st = await api("/api/generate/state");
-      $("genProgressBox").classList.remove("hidden");
-      $("generateBtn").disabled = st.generating;
-      $("cancelGenerateBtn").classList.toggle("hidden", !st.generating);
-      $("genStatusText").textContent = st.generating
-        ? `${st.done}/${st.total} ${st.currentServer ? "• " + st.currentServer : ""}`
-        : `${st.done}/${st.total} ${st.paused ? "paused" : "completed"}`;
-      $("genCooldownBadge").textContent = st.cooldownRemaining > 0 ? `Cooldown: ${st.cooldownRemaining}s` : "";
-      $("genLogTail").innerHTML = (st.logs || []).slice(-6).map((l) => `<div>${l}</div>`).join("");
-      if (!st.generating) {
-        clearInterval(state.genTimer);
-        state.genTimer = null;
-        renderPendingJob(st.pendingJob);
-        if (st.error) showToast(st.error, "error");
-        else if (st.createdFiles && st.createdFiles.length) {
-          showToast(`Created ${st.createdFiles.length} config file(s).`, "success");
-        }
+      const st = await api("generate/state");
+      show("genProgressBox",true);
+      show("cancelGenerateBtn",st.generating);
+      show("dismissProgress",!st.generating);
+      show("viewGenerated",!st.generating && (st.createdFiles.length || st.skipped));
+      const phase = st.generating ? st.currentServer || "Generating" : st.error ? "Stopped" : st.paused ? "Paused" : "Done";
+      $("genStatusText").textContent = `${phase} · ${st.done}/${st.total}` + (st.skipped ? ` · ${st.skipped} skipped` : "");
+      $("genCooldownBadge").textContent = st.cooldownRemaining ? ` · ${st.cooldownRemaining}s` : "";
+      $("genLogTail").textContent = st.logs.slice(-8).join("\n");
+      if (st.generating) {
+        state.genTimer = setTimeout(tick,600);
+        return;
       }
-    } catch {
-      clearInterval(state.genTimer);
-      state.genTimer = null;
+      if (st.error) showToast(st.error,"error");
+      else if (st.createdFiles.length) showToast(`Saved ${st.createdFiles.length} config file(s).`,"success");
+      if (state.tab === "configs") loadConfigs();
+      if (state.tab === "certs") loadCertificates();
+    } catch (err) {
+      showToast(err.message,"error");
+      show("genProgressBox",false);
     }
+    state.generating = false;
+    refreshPendingJob();
+    updateActions();
   };
   tick();
-  state.genTimer = setInterval(tick, 600);
+}
+
+function syncFolder() {
+  $("exportZipLinkConfigs").href = "/api/configs-zip" + folderQuery();
+  $("configFolder").textContent = outputDir();
+  refreshPendingJob();
+  if (state.tab === "configs") loadConfigs();
+}
+
+function configCard(config, query) {
+  const filename = config.filename;
+  const path = "configs/" + encodeURIComponent(filename);
+  const card = node("article","card");
+  const heading = node("div","spread");
+  const score = scoreBadge(config.score);
+  score.prepend("Score ");
+  heading.append(node("h3","",filename),score);
+  const expiry = config.expiresAt ? new Date(config.expiresAt * 1000).toLocaleDateString() : null;
+  const detail = expiry ? (config.expiryState === "expired" ? "Expired " : "Expires ") + expiry
+    : config.expiryState === "session" ? "Session only" : "Expiry unknown";
+  const view = action("QR / View", () => run(view, async () => {
+    const data = await api(path + query);
+    $("modalTitle").textContent = filename;
+    $("modalQrSvg").src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(data.qrSvg);
+    $("modalConfigText").textContent = data.content;
+    $("qrModal").showModal();
+  }),"primary","qr_code_2");
+  const retest = action("UDP test", () => run(retest,async () => {
+    const result = await api(path + "/retest" + query,"POST");
+    const ports = Object.entries(result.answeredPorts).map(([p,ms]) => `${p} (${ms} ms)`);
+    showToast(result.healthy ? "UDP verified · " + ports.join(", ") : "No handshake reply.",result.healthy ? "success" : "error");
+  }));
+  const remove = action("", () => run(remove,async () => {
+    if (!confirm(`Delete ${filename} from this folder? The certificate will stay on your account.`)) return;
+    await api(path + query,"DELETE");
+    loadConfigs();
+  }),"danger icon-btn","delete");
+  remove.setAttribute("aria-label","Delete " + filename);
+  const buttons = node("div","row wrap");
+  buttons.append(view,retest,remove);
+  card.append(heading,node("p","mono",`${config.endpointIp}:${config.endpointPort || "?"}`),
+    node("p","",config.portSource || config.updatedAt),node("p",config.expiryState,detail),buttons);
+  return card;
 }
 
 async function loadConfigs() {
-  const outDir = $("optOutputDir").value.trim() || "./configs";
-  syncExportLinks();
+  const grid = $("configsGrid");
+  const query = folderQuery();
+  grid.replaceChildren(node("p","","Loading…"));
   try {
-    const data = await api(`/api/configs?outputDir=${encodeURIComponent(outDir)}`);
-    const grid = $("configsGrid");
-    const list = data.configs || [];
-    if (!list.length) {
-      grid.innerHTML = `<div class="col-span-full py-12 text-center text-xs text-slate-400">No .conf files found in ${data.outputDir}</div>`;
-      return;
-    }
-    grid.innerHTML = list
-      .map(
-        (c) => `
-      <div class="bg-white dark:bg-obsidian-850 border border-slate-200 dark:border-obsidian-700 rounded-xl p-4 space-y-3">
-        <div class="flex items-start justify-between gap-2">
-          <div>
-            <div class="font-mono text-xs font-semibold" dir="ltr">${c.filename}</div>
-            <div class="text-[11px] font-mono text-slate-500 mt-0.5" dir="ltr">${c.endpointIp}:${c.endpointPort || "?"}</div>
-          </div>
-          <span class="px-2 py-0.5 rounded-full text-[11px] font-semibold border ${scoreColorClass(Number(c.score))}">Score: ${c.score}</span>
-        </div>
-        <div class="text-[11px] text-slate-500 dark:text-slate-400 truncate">${c.portSource || c.updatedAt}</div>
-        <div class="flex items-center gap-2 pt-1">
-          <button type="button" onclick="openQrModal('${c.filename}')" class="flex-1 py-1.5 px-2.5 rounded-lg bg-proton-500 hover:bg-proton-600 text-white text-[11px] font-semibold flex items-center justify-center gap-1">
-            ${iconSvg("qr_code_2")} QR / View
-          </button>
-          <button type="button" onclick="retestConfig('${c.filename}', this)" class="py-1.5 px-2.5 rounded-lg border border-slate-200 dark:border-obsidian-700 hover:bg-slate-100 dark:hover:bg-obsidian-800 text-[11px] font-medium">UDP Test</button>
-          <button type="button" onclick="deleteConfig('${c.filename}')" class="py-1.5 px-2 rounded-lg text-rose-500 hover:bg-rose-500/10 text-[11px]" aria-label="Delete ${c.filename}">
-            ${iconSvg("delete")}
-          </button>
-        </div>
-      </div>`
-      )
-      .join("");
+    const data = await api("configs" + query);
+    if (query !== folderQuery()) return;
+    grid.replaceChildren(...data.configs.map(c => configCard(c,query)));
+    if (!data.configs.length) grid.append(node("p","","No .conf files in this folder. Generate a config or choose a different output folder in settings."));
   } catch (err) {
-    showToast(err.message, "error");
+    grid.replaceChildren(node("p","expired",err.message));
   }
 }
 
-window.openQrModal = async (filename) => {
-  const outDir = $("optOutputDir").value.trim() || "./configs";
-  try {
-    const d = await api(`/api/configs/${encodeURIComponent(filename)}?outputDir=${encodeURIComponent(outDir)}`);
-    $("modalTitle").textContent = filename;
-    $("modalQrSvg").innerHTML = d.qrSvg;
-    $("modalConfigText").textContent = d.content;
-    $("modalCopyBtn").onclick = async () => {
-      await navigator.clipboard.writeText(d.content);
-      showToast("Copied config to clipboard", "success");
-    };
-    $("qrModal").classList.remove("hidden");
-  } catch (err) {
-    showToast(err.message, "error");
-  }
-};
-
-window.closeQrModal = () => $("qrModal").classList.add("hidden");
-
-window.retestConfig = async (filename, btn) => {
-  const outDir = $("optOutputDir").value.trim() || "./configs";
-  const orig = btn.textContent;
-  btn.textContent = "...";
-  btn.disabled = true;
-  try {
-    const res = await api(`/api/configs/${encodeURIComponent(filename)}/retest?outputDir=${encodeURIComponent(outDir)}`, {
-      method: "POST",
-    });
-    if (res.healthy) {
-      const summary = Object.entries(res.answeredPorts)
-        .map(([p, ms]) => `${p}:${ms}ms`)
-        .join(", ");
-      showToast(`${filename} UDP OK (${summary})`, "success");
-    } else {
-      showToast(`${filename}: No UDP handshake reply`, "error");
-    }
-  } catch (err) {
-    showToast(err.message, "error");
-  } finally {
-    btn.textContent = orig;
-    btn.disabled = false;
-  }
-};
-
-window.deleteConfig = async (filename) => {
-  if (!confirm(`Delete ${filename}?`)) return;
-  const outDir = $("optOutputDir").value.trim() || "./configs";
-  try {
-    await api(`/api/configs/${encodeURIComponent(filename)}?outputDir=${encodeURIComponent(outDir)}`, { method: "DELETE" });
-    loadConfigs();
-  } catch (err) {
-    showToast(err.message, "error");
-  }
-};
+function tableMessage(body,message) {
+  const tr = node("tr");
+  const td = node("td","",message);
+  td.colSpan = 4;
+  tr.append(td);
+  body.replaceChildren(tr);
+}
 
 async function loadCertificates() {
-  const tbody = $("certsTableBody");
-  if (!state.authenticated) {
-    tbody.innerHTML = '<tr><td colspan="4" class="py-10 text-center text-slate-400">Sign in first to view certificates.</td></tr>';
-    return;
-  }
-  tbody.innerHTML = '<tr><td colspan="4" class="py-10 text-center text-slate-400">Loading...</td></tr>';
+  const body = $("certsTableBody");
+  $("revokeAllCertsBtn").disabled = true;
+  $("certSummary").textContent = "Persistent certificates";
+  if (!state.authenticated) return tableMessage(body,"Sign in to see your certificates.");
+  tableMessage(body,"Loading…");
   try {
-    const data = await api("/api/certificates");
-    const certs = data.certificates || [];
-    if (!certs.length) {
-      tbody.innerHTML = '<tr><td colspan="4" class="py-10 text-center text-slate-400">No active persistent certificates.</td></tr>';
-      return;
-    }
-    tbody.innerHTML = certs
-      .map(
-        (c) => `
-      <tr>
-        <td class="py-2.5 px-4 font-medium">${c.deviceName}</td>
-        <td class="py-2.5 px-4 font-mono text-slate-500" dir="ltr">${c.serialNumber}</td>
-        <td class="py-2.5 px-4 text-slate-500">${c.expiresAt}</td>
-        <td class="py-2.5 px-4 text-end">
-          <button type="button" onclick="revokeCert('${c.serialNumber}')" class="px-2.5 py-1 rounded text-rose-500 hover:bg-rose-500/10 font-medium">Revoke</button>
-        </td>
-      </tr>`
-      )
-      .join("");
+    const {certificates} = await api("certificates");
+    if (!state.authenticated) return;
+    if (!certificates.length) return tableMessage(body,"No persistent certificates found.");
+    const soon = certificates.filter(c => c.expiryState === "expiring").length;
+    $("certSummary").textContent = `${certificates.length} listed · ${soon} expiring within 7 days`;
+    $("revokeAllCertsBtn").disabled = state.generating;
+    body.replaceChildren(...certificates.map(cert => {
+      const tr = node("tr");
+      const operations = node("td");
+      const revoke = action("Revoke", () => run(revoke,async () => {
+        if (!confirm(`Revoke ${cert.deviceName} (${cert.serialNumber})? All configs using it will stop working.`)) return;
+        await api("certificates/" + encodeURIComponent(cert.serialNumber),"DELETE");
+        loadCertificates();
+      }),"danger");
+      revoke.disabled = state.generating;
+      operations.append(revoke);
+      tr.append(node("td","",cert.deviceName),node("td","mono",cert.serialNumber),
+        node("td",cert.expiryState,cert.expiresAt),operations);
+      return tr;
+    }));
   } catch (err) {
-    tbody.innerHTML = `<tr><td colspan="4" class="py-10 text-center text-rose-400">${err.message}</td></tr>`;
+    tableMessage(body,err.message);
   }
 }
 
-window.revokeCert = async (serial) => {
-  if (!confirm(`Revoke certificate ${serial}?`)) return;
+async function applyProxy(value) {
+  await api("proxy/set","POST",{proxy:value});
+  $("proxyInput").value = "";
+  await refreshStatus();
+  showToast(value ? "API proxy saved." : "Using a direct connection.","success");
+}
+
+async function detectLocalProxies() {
+  const {proxies} = await api("proxy/detect");
+  show("detectedProxiesList",!!proxies.length);
+  if (!proxies.length) return showToast("No local proxies found.");
+  $("detectedProxiesChips").replaceChildren(...proxies.map(p =>
+    action(p.url + " · " + p.source, () => { $("proxyInput").value = p.url; },"chip")));
+}
+
+async function testApiConnection() {
+  $("apiStatusDot").className = "dot busy";
+  $("apiStatusLabel").textContent = "Testing…";
   try {
-    await api(`/api/certificates/${encodeURIComponent(serial)}`, { method: "DELETE" });
-    showToast(`Revoked ${serial}`, "success");
-    loadCertificates();
+    const data = await api("proxy/test","POST",{proxy:$("proxyInput").value.trim() || null});
+    if (!data.ok) throw new Error(data.error || "Cannot reach the Proton API.");
+    $("apiStatusDot").className = "dot ok";
+    $("apiStatusLabel").textContent = `API · ${Math.round(data.latency_ms)} ms`;
   } catch (err) {
-    showToast(err.message, "error");
+    $("apiStatusDot").className = "dot bad";
+    $("apiStatusLabel").textContent = "Retry API";
+    throw err;
   }
-};
+}
 
 function initEvents() {
-  document.querySelectorAll(".nav-btn").forEach((b) => b.addEventListener("click", () => switchTab(b.dataset.nav)));
-
-  $("themeToggleBtn").addEventListener("click", () => {
+  all("[data-nav]").forEach(b => b.onclick = () => switchTab(b.dataset.nav));
+  $("menuBtn").onclick = () => toggleMenu($("menuBtn").getAttribute("aria-expanded") !== "true");
+  $("shade").onclick = $("closeMenu").onclick = () => toggleMenu(false);
+  document.addEventListener("keydown", e => {
+    if (e.key === "Escape" && document.body.classList.contains("nav-open")) toggleMenu(false);
+  });
+  mobileNav.addEventListener("change", () => toggleMenu(!mobileNav.matches));
+  smallScreen.addEventListener("change", layoutOptions);
+  matchMedia("(max-width: 680px)").addEventListener("change", updateActions);
+  $("sidebarAccount").onclick = () => switchTab("account");
+  $("themeToggleBtn").onclick = () => {
     state.theme = state.theme === "dark" ? "light" : "dark";
-    localStorage.setItem("pwg_theme", state.theme);
     applyTheme();
-  });
-
-  const renderFeatureChips = () => {
-    document.querySelectorAll(".feat-chip").forEach((chip) => {
-      const active = state.selectedFeatures.has(chip.dataset.feat);
-      chip.setAttribute("aria-pressed", active ? "true" : "false");
-      chip.className = active
-        ? "feat-chip px-2.5 py-1 rounded-full text-[11px] font-semibold border border-proton-500 bg-proton-500 text-white shadow-sm transition cursor-pointer"
-        : "feat-chip px-2.5 py-1 rounded-full text-[11px] font-medium border border-slate-200 dark:border-obsidian-700 bg-slate-100 dark:bg-obsidian-900 text-slate-600 dark:text-slate-300 hover:border-proton-500/50 transition cursor-pointer";
-    });
   };
-  document.querySelectorAll(".feat-chip").forEach((chip) => {
-    chip.addEventListener("click", () => {
-      const f = chip.dataset.feat;
-      if (state.selectedFeatures.has(f)) {
-        state.selectedFeatures.delete(f);
-      } else {
-        state.selectedFeatures.add(f);
-      }
-      renderFeatureChips();
-      renderServerTable();
-    });
-  });
-  renderFeatureChips();
-
-  const renderNetshield = () => {
-    document.querySelectorAll(".netshield-btn").forEach((btn) => {
-      const active = Number(btn.dataset.netshield) === state.netshield;
-      btn.className = active
-        ? "netshield-btn py-1.5 px-2 rounded-md text-[11px] font-semibold bg-proton-500 text-white shadow-sm transition whitespace-nowrap"
-        : "netshield-btn py-1.5 px-2 rounded-md text-[11px] font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 transition whitespace-nowrap";
-    });
+  $("openOptions").onclick = openOptions;
+  $("closeOptions").onclick = () => {
+    if ($("optionsSheet").open) $("optionsSheet").close();
+    else show("inspector", false);
   };
-  document.querySelectorAll(".netshield-btn").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      state.netshield = Number(btn.dataset.netshield);
-      renderNetshield();
+  $("optionsSheet").addEventListener("close", layoutOptions);
+  $("openFilters").onclick = () => $("filtersSheet").showModal();
+  all("[data-close]").forEach(btn => btn.onclick = () => btn.closest("dialog").close());
+  all("dialog").forEach(dialog => {
+    dialog.addEventListener("close",() => {
+      if ($("toastBanner").parentElement === dialog) document.body.append($("toastBanner"));
     });
+    dialog.onclick = e => {
+      if (e.target !== dialog) return;
+      const box = dialog.getBoundingClientRect();
+      if (e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom) dialog.close();
+    };
   });
-  renderNetshield();
-
-  $("selectAllCheckbox").addEventListener("change", (e) => {
-    const visible = getFilteredServers();
-    visible.forEach((s) => (e.target.checked ? state.selectedIds.add(s.id) : state.selectedIds.delete(s.id)));
-    updateSelectedCount();
-    renderServerTable();
+  $("qrModal").onclose = () => {
+    $("modalQrSvg").removeAttribute("src");
+    $("modalConfigText").textContent = "";
+    $("modalConfigText").parentElement.open = false;
+  };
+  $("modalCopyBtn").onclick = () => run($("modalCopyBtn"),async () => {
+    await navigator.clipboard.writeText($("modalConfigText").textContent);
+    showToast("Config copied. Your clipboard now contains a private key.","success");
   });
-
-  $("filterSearch").addEventListener("input", renderServerTable);
-  $("filterCountry").addEventListener("change", renderServerTable);
-  $("filterExitCountry").addEventListener("change", renderServerTable);
-  $("filterThreshold").addEventListener("input", () => {
-    syncThresholdSlider();
-    renderServerTable();
+  $("dismissToast").onclick = () => show("toastBanner",false);
+  $("savePrefs").onclick = () => run($("savePrefs"), async () => {
+    await api("preferences","PUT",{scan:scanOptions(),config:configOptions(),topCount:Number($("topCount").value),theme:state.theme});
+    showToast("Settings and filters saved on this device.","success");
   });
-  $("optSessionOnly").addEventListener("change", syncExpireDaysState);
-  $("optOutputDir").addEventListener("change", () => {
-    syncExportLinks();
-    refreshPendingJob();
+  $("resetPrefs").onclick = () => run($("resetPrefs"),async () => {
+    if (!confirm("Reset saved filters and WireGuard settings? Your account, proxy and files will stay unchanged.")) return;
+    await api("preferences","DELETE");
+    restorePreferences({...state.defaults,theme:state.theme});
+    clearFilters();
+    syncFolder();
+    showToast("Settings reset.");
   });
-
-  $("headerAutoDetectBtn").addEventListener("click", () => detectLocalProxies(true));
-  $("detectProxyBtn").addEventListener("click", () => detectLocalProxies(false));
-  $("headerTestApiBtn").addEventListener("click", testApiConnection);
-  $("testProxyBtn").addEventListener("click", testApiConnection);
-
-  $("saveProxyBtn").addEventListener("click", async () => {
-    try {
-      await api("/api/proxy/set", { method: "POST", body: JSON.stringify({ proxy: $("proxyInput").value.trim() || null }) });
-      await refreshStatus();
-      showToast("Proxy setting updated.", "success");
-    } catch (err) {
-      showToast(err.message, "error");
+  all("[data-type],[data-feat]").forEach(btn => btn.onclick = () => {
+    btn.setAttribute("aria-pressed", String(btn.getAttribute("aria-pressed") !== "true"));
+    syncControls();
+  });
+  all("[data-netshield]").forEach(btn => btn.onclick = () => {
+    state.netshield = Number(btn.dataset.netshield);
+    syncControls();
+  });
+  $("filtersSheet").oninput = syncControls;
+  $("filtersSheet").onclose = renderServerTable;
+  $("resetFilters").onclick = clearFilters;
+  $("applyFilters").onclick = () => {
+    if (all("#filtersSheet input").every(el => el.reportValidity())) $("filtersSheet").close();
+  };
+  $("optSessionOnly").onchange = syncControls;
+  $("optOutputDir").onchange = syncFolder;
+  $("filterSearch").oninput = renderServerTable;
+  $("filterSort").onchange = renderServerTable;
+  $("selectAllCheckbox").onchange = e => {
+    for (const row of state.visible) {
+      if (e.target.checked) state.selectedIds.add(row.id);
+      else state.selectedIds.delete(row.id);
     }
+    renderServerTable();
+  };
+  $("selectTop").onclick = () => {
+    const size = Number($("topCount").value);
+    if (!$("topCount").checkValidity() || !size) return $("filtersSheet").showModal();
+    state.selectedIds = new Set(state.visible.slice(0,size).map(s => s.id));
+    renderServerTable();
+  };
+  $("clearSelection").onclick = () => {
+    state.selectedIds.clear();
+    renderServerTable();
+  };
+  $("headerScanBtn").onclick = startScan;
+  $("generateBtn").onclick = () => startGeneration();
+  $("resumeJobBtn").onclick = () => startGeneration(true);
+  $("discardJobBtn").onclick = () => run($("discardJobBtn"),async () => {
+    if (!confirm("Discard the unfinished queue? Already generated configs are kept.")) return;
+    await api("generate/job" + folderQuery(),"DELETE");
+    renderPendingJob(null);
   });
-
-  $("clearProxyBtn").addEventListener("click", async () => {
-    $("proxyInput").value = "";
-    await api("/api/proxy/set", { method: "POST", body: JSON.stringify({ proxy: null }) });
+  $("cancelGenerateBtn").onclick = () => run($("cancelGenerateBtn"),() => api("generate/cancel","POST"));
+  $("dismissProgress").onclick = () => show("genProgressBox",false);
+  $("viewGenerated").onclick = () => switchTab("configs");
+  $("refreshConfigsBtn").onclick = loadConfigs;
+  $("refreshCertsBtn").onclick = loadCertificates;
+  $("revokeAllCertsBtn").onclick = () => run($("revokeAllCertsBtn"), async () => {
+    if (!confirm("Revoke ALL persistent certificates on your account, including other devices? Their configs will stop working. This cannot be undone.")) return;
+    const data = await api("certificates/revoke-all","POST");
+    showToast(`Revoked ${data.revoked} certificate(s).`,"success");
+    loadCertificates();
+  });
+  $("headerAutoDetectBtn").onclick = () => {
+    switchTab("account");
+    run($("detectProxyBtn"),detectLocalProxies);
+  };
+  $("detectProxyBtn").onclick = () => run($("detectProxyBtn"),detectLocalProxies);
+  for (const id of ["headerTestApiBtn","testProxyBtn"]) $(id).onclick = () => run($(id),testApiConnection);
+  $("saveProxyBtn").onclick = () => {
+    const proxy = $("proxyInput").value.trim();
+    if (!proxy) return showToast("Enter a proxy URL or choose Use direct.");
+    run($("saveProxyBtn"),() => applyProxy(proxy));
+  };
+  $("clearProxyBtn").onclick = () => run($("clearProxyBtn"),() => applyProxy(null));
+  $("restoreSessionBtn").onclick = () => run($("restoreSessionBtn"),async () => {
+    await api("auth/restore","POST");
     await refreshStatus();
-    showToast("Proxy cleared (Direct connection).", "info");
   });
-
-  $("restoreSessionBtn").addEventListener("click", async () => {
-    try {
-      const res = await api("/api/auth/restore", { method: "POST" });
-      await refreshStatus();
-      if (res.authenticated && !res.restoreWarning) {
-        showToast("Session reconnected successfully.", "success");
-      }
-    } catch (err) {
-      showToast(err.message, "error");
-    }
-  });
-
-  $("loginForm").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const btn = $("loginSubmitBtn");
-    btn.disabled = true;
-    try {
-      const res = await api("/api/auth/login", {
-        method: "POST",
-        body: JSON.stringify({
-          username: $("loginUsername").value.trim(),
-          password: $("loginPassword").value,
-          proxy: $("proxyInput").value.trim() || null,
-        }),
-      });
-      if (res.twofaRequired) {
-        $("twofaForm").classList.remove("hidden");
-        showToast("2FA verification required.", "info");
-      } else {
-        $("twofaForm").classList.add("hidden");
-        $("loginPassword").value = "";
+  for (const [id, twoFA] of [["loginForm",false],["twofaForm",true]]) {
+    $(id).onsubmit = e => {
+      e.preventDefault();
+      run(e.submitter,async () => {
+        const credentials = twoFA ? {code:$("twofaCode").value.trim()} : {
+          username:$("loginUsername").value.trim(), password:$("loginPassword").value,
+          proxy:$("proxyInput").value.trim() || null,
+        };
+        const data = await api(twoFA ? "auth/2fa" : "auth/login","POST",credentials);
+        $("loginPassword").value = $("twofaCode").value = $("proxyInput").value = "";
+        show("twofaForm",data.twofaRequired);
+        if (data.twofaRequired) {
+          $("twofaCode").focus();
+          return;
+        }
         await refreshStatus();
-        showToast("Signed in to ProtonVPN.", "success");
         switchTab("scanner");
-      }
-    } catch (err) {
-      showToast(err.message, "error");
-    } finally {
-      btn.disabled = false;
-    }
-  });
-
-  $("twofaForm").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    try {
-      await api("/api/auth/2fa", { method: "POST", body: JSON.stringify({ code: $("twofaCode").value.trim() }) });
-      $("twofaForm").classList.add("hidden");
-      $("loginPassword").value = "";
-      $("twofaCode").value = "";
-      await refreshStatus();
-      showToast("2FA verified. Signed in!", "success");
-      switchTab("scanner");
-    } catch (err) {
-      showToast(err.message, "error");
-    }
-  });
-
-  $("logoutBtn").addEventListener("click", async () => {
-    await api("/api/auth/logout", { method: "POST" });
-    state._keyringToastShown = false;
+      });
+    };
+  }
+  $("logoutBtn").onclick = () => run($("logoutBtn"),async () => {
+    await api("auth/logout","POST");
+    state.selectedIds.clear();
+    state.servers = [];
+    state.scanned = false;
+    $("genLogTail").textContent = $("scanSummaryText").textContent = "";
+    $("certsTableBody").replaceChildren();
+    show("genProgressBox",false);
     await refreshStatus();
-    showToast("Signed out.", "info");
-  });
-
-  $("headerScanBtn").addEventListener("click", startScan);
-  $("generateBtn").addEventListener("click", startGenerate);
-  $("cancelGenerateBtn").addEventListener("click", () => api("/api/generate/cancel", { method: "POST" }));
-  $("resumeJobBtn").addEventListener("click", resumePendingJob);
-  $("discardJobBtn").addEventListener("click", discardPendingJob);
-  $("refreshConfigsBtn").addEventListener("click", loadConfigs);
-  $("refreshCertsBtn").addEventListener("click", loadCertificates);
-  $("revokeAllCertsBtn").addEventListener("click", async () => {
-    if (!confirm("Revoke ALL persistent WireGuard certificates on your Proton account?")) return;
-    try {
-      const res = await api("/api/certificates/revoke-all", { method: "POST" });
-      showToast(`Revoked ${res.revoked} certificate(s).`, "success");
-      loadCertificates();
-    } catch (err) {
-      showToast(err.message, "error");
-    }
+    showToast("Signed out.");
   });
 }
 
-document.addEventListener("DOMContentLoaded", () => {
+async function initialize() {
   initEvents();
-  syncThresholdSlider();
-  syncExpireDaysState();
-  syncExportLinks();
+  toggleMenu(!mobileNav.matches);
+  syncControls();
+  state.defaults = {scan:scanOptions(),config:configOptions(),topCount:15};
   applyTheme();
-  updateSelectedCount();
   switchTab("scanner");
-  refreshStatus();
-});
+  await refreshStatus();
+  restorePreferences(await api("preferences"));
+  syncFolder();
+  renderServerTable();
+}
+
+run(null,initialize);

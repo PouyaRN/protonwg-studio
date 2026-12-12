@@ -10,7 +10,7 @@ import os
 import re
 import time
 import zipfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional, cast
@@ -25,12 +25,14 @@ from proton.session.environments import ProdEnvironment
 from proton.session.exceptions import ProtonAPIAuthenticationNeeded, ProtonAPIError
 from proton.session.transports.aiohttp import AiohttpTransport
 from proton.sso import ProtonSSO
-from proton.vpn.session.servers.types import ServerFeatureEnum
 from proton.vpn.session.session import VPNSession
 
+from .configs import config_files, expiry_comment, expiry_state, expiry_timestamp, local_peers, validate_stem
+from .selection import FEATURES, matches_types
 from .jobs import (
     clear_job,
     job_id,
+    job_path,
     load_job,
     new_job,
     options_from_job_dict,
@@ -56,17 +58,6 @@ from .scanner import (
 PROTONVPN_VERSION = "6.1.2"
 PROTONVPN_APP_VERSION = f"LinuxVPN_{PROTONVPN_VERSION}"
 USER_AGENT = f"ProtonVPN/{PROTONVPN_VERSION} (Linux)"
-
-_FEATURE_MAP = {
-    "secure-core": ServerFeatureEnum.SECURE_CORE,
-    "tor": ServerFeatureEnum.TOR,
-    "p2p": ServerFeatureEnum.P2P,
-    "streaming": ServerFeatureEnum.STREAMING,
-    "ipv6": ServerFeatureEnum.IPV6,
-}
-
-_FEATURE_NAMES = {v: k for k, v in _FEATURE_MAP.items()}
-
 
 def _configure_proton_loaders() -> None:
     Loader.set_all("transport", {"AiohttpTransport": AiohttpTransport})
@@ -101,6 +92,7 @@ class ServerRecord:
     udp_ports: dict[int, float] = field(default_factory=dict)
     endpoint_ports: list[int] = field(default_factory=list)
     port_source: str = "default"
+    expires_at: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -145,6 +137,7 @@ class ProtonWGService:
         self.restore_warning: Optional[str] = None
         self._last_servers_mode: str = "auto"
         self._carried_revoke_cooldown: float = 0.0
+        self._countries: dict[str, list[str]] = {}
 
         self.allowed_udp_ports: list[int] = [443, 88, 1224, 51820, 500, 4500]
         self.allowed_tcp_ports: list[int] = [443, 7770, 8443]
@@ -178,6 +171,11 @@ class ProtonWGService:
             "pendingJob": None,
         }
         self._gen_task: Optional[asyncio.Task] = None
+        self._revocation_task: Optional[asyncio.Task] = None
+
+    def _require_no_revocation(self) -> None:
+        if self._revocation_task:
+            raise ValueError("Wait for certificate revocation to finish first.")
 
     def _add_gen_log(self, msg: str) -> None:
         ts = datetime.now().strftime("%H:%M:%S")
@@ -202,6 +200,8 @@ class ProtonWGService:
             "username": self.username,
             "plan": self.plan_label,
             "maxTier": self.max_tier,
+            "countries": self._countries.get("entry", []),
+            "exitCountries": self._countries.get("exit", []),
             "proxy": redact_proxy(self.proxy_url or ""),
             "proxyConfigured": bool(self.proxy_url),
             "outputDir": self.output_dir,
@@ -209,6 +209,7 @@ class ProtonWGService:
             "allowedTcpPorts": self.allowed_tcp_ports,
             "scanning": self.scan_state["scanning"],
             "generating": self.gen_state["generating"],
+            "revoking": self._revocation_task is not None,
             "keyringBackend": keyring_label,
             "keyringSecure": keyring_secure,
             "sessionSource": self.session_source,
@@ -299,6 +300,7 @@ class ProtonWGService:
             return
 
     def restore_saved_session_sync(self) -> dict[str, Any]:
+        self._require_no_revocation()
         saved_proxy = get_app_setting("proxy")
         if isinstance(saved_proxy, str) and saved_proxy.strip():
             try:
@@ -388,8 +390,17 @@ class ProtonWGService:
             except Exception:
                 pass
         self.allowed_tcp_ports = sorted(tcp_ports) or [443]
+        logicals = getattr(getattr(session, "server_list", None), "logicals", ())
+        allowed = [s for s in logicals if s.enabled and int(s.tier) <= self.max_tier]
+        self._countries = {
+            "entry": sorted({s.entry_country for s in allowed if s.entry_country}),
+            "exit": sorted({s.exit_country for s in allowed if s.exit_country}),
+        }
 
     async def login(self, username: str, password: str, proxy: str | None = None) -> dict[str, Any]:
+        self._require_no_revocation()
+        if self.session and self.session.authenticated:
+            raise ValueError("Sign out before switching accounts.")
         if proxy is not None:
             self.apply_proxy(proxy)
 
@@ -445,6 +456,7 @@ class ProtonWGService:
         return self.get_status()
 
     async def submit_2fa(self, code: str) -> dict[str, Any]:
+        self._require_no_revocation()
         if not self.pending_2fa_session:
             raise ValueError("No pending 2FA session.")
         session = self.pending_2fa_session
@@ -467,6 +479,9 @@ class ProtonWGService:
         return self.get_status()
 
     async def logout(self) -> dict[str, Any]:
+        self._require_no_revocation()
+        if self.gen_state["generating"] or self.scan_state["scanning"]:
+            raise ValueError("Wait for the scan to finish or pause generation before signing out.")
         prev_username = self.username
         if self.session and self.session.authenticated:
             try:
@@ -483,6 +498,11 @@ class ProtonWGService:
         self.username = ""
         self.plan_label = "Not Signed In"
         self.max_tier = 0
+        self._countries.clear()
+        self._servers_by_id.clear()
+        self.scan_state.update(phase="idle", servers=[], countries=[], exitCountries=[], error=None,
+                               reachableCount=0, unreachableCount=0, progress=0, total=0)
+        self.gen_state.update(logs=[], createdFiles=[], done=0, total=0, error=None)
         self.session_source = None
         self.restore_error = None
         self.restore_warning = None
@@ -499,6 +519,9 @@ class ProtonWGService:
         self._require_session()
         if self.scan_state["scanning"]:
             return self.scan_state
+        if self.gen_state["generating"]:
+            raise ValueError("Pause generation before starting a new scan.")
+        self._servers_by_id.clear()
         self.scan_state = {
             "scanning": True,
             "phase": "fetching",
@@ -523,16 +546,12 @@ class ProtonWGService:
 
             servers_mode = options.get("serversMode", "auto")
             self._last_servers_mode = servers_mode
-            if servers_mode == "free":
-                free_only = True
-            elif servers_mode == "all":
-                free_only = self.max_tier == 0
-            else:
-                free_only = self.max_tier == 0
+            free_only = servers_mode == "free" or self.max_tier == 0
 
             entry_countries = {c.upper() for c in options.get("entryCountries", []) if c}
             exit_countries = {c.upper() for c in options.get("exitCountries", []) if c}
-            req_features = {_FEATURE_MAP[f.lower()] for f in options.get("features", []) if f.lower() in _FEATURE_MAP}
+            req_features = {FEATURES[f] for f in options.get("features", [])}
+            types = options.get("serverTypes", [])
             threshold = int(options.get("threshold", 100))
             unique_entry_ips = bool(options.get("uniqueEntryIps", True))
             ping_enabled = bool(options.get("pingEnabled", True))
@@ -553,31 +572,35 @@ class ProtonWGService:
             all_exit_countries: set[str] = set()
             candidates: list[ServerRecord] = []
             seen_identities: set[tuple[str, str, str, str]] = set()
+            blocked_by_plan = above_threshold = False
 
             for logical in session.server_list.logicals:
                 if not logical.enabled:
                     continue
                 tier = int(logical.tier)
-                if free_only and tier != 0:
-                    continue
-                if not free_only and tier > self.max_tier:
-                    continue
-
-                all_countries.add(str(logical.entry_country))
-                all_exit_countries.add(str(logical.exit_country))
-                if logical.load > threshold:
-                    continue
+                allowed = tier <= self.max_tier and (not free_only or tier == 0)
+                if tier <= self.max_tier:
+                    all_countries.add(str(logical.entry_country))
+                    all_exit_countries.add(str(logical.exit_country))
                 if entry_countries and logical.entry_country not in entry_countries:
                     continue
                 if exit_countries and logical.exit_country not in exit_countries:
                     continue
 
                 logical_feats = set(logical.features)
-                if req_features and not (req_features <= logical_feats):
+                if not req_features <= logical_feats or not matches_types(logical_feats, types):
+                    continue
+                if not allowed:
+                    blocked_by_plan = True
+                    continue
+                if logical.load > threshold:
+                    above_threshold = True
                     continue
 
-                feat_names = sorted(_FEATURE_NAMES[f] for f in logical_feats if f in _FEATURE_NAMES)
+                feat_names = sorted(name for name, flag in FEATURES.items() if flag in logical_feats)
                 for phys in logical.physical_servers:
+                    if not getattr(phys, "enabled", True) or not phys.x25519_pk or not phys.entry_ip:
+                        continue
                     ident = (logical.name, phys.entry_ip, phys.exit_ip, phys.x25519_pk)
                     if ident in seen_identities:
                         continue
@@ -651,7 +674,9 @@ class ProtonWGService:
                 for srv in reachable:
                     srv.endpoint_ports = [51820 if 51820 in self.allowed_udp_ports else self.allowed_udp_ports[0]]
 
-            if sort_by == "lowping":
+            if not ping_enabled:
+                reachable.sort(key=lambda x: x.load)
+            elif sort_by == "lowping":
                 reachable.sort(key=lambda x: (x.ping is None, x.ping if x.ping is not None else float("inf")))
             elif sort_by == "lowload":
                 reachable.sort(key=lambda x: (x.load, x.ping if x.ping is not None else float("inf")))
@@ -659,6 +684,17 @@ class ProtonWGService:
                 reachable.sort(key=lambda x: (x.score is None, -(x.score or 0), x.ping if x.ping is not None else float("inf")))
 
             self._servers_by_id = {srv.id: srv for srv in reachable}
+            if not reachable:
+                if unreachable_count:
+                    hint = "No servers answered. Try a different ping method or turn off reachability checks."
+                elif above_threshold:
+                    hint = "Matching servers exceed the load limit. Raise maximum load and scan again."
+                elif blocked_by_plan:
+                    hint = ("Switch from Free only to All plan servers." if free_only and self.max_tier
+                            else "Matching servers require a higher plan. Try other countries or server types.")
+                else:
+                    hint = "No matching servers. Try clearing a country or feature filter."
+                self.scan_state["hint"] = hint
             self.scan_state["phase"] = "done"
             self.scan_state["reachableCount"] = len(reachable)
             self.scan_state["unreachableCount"] = unreachable_count
@@ -725,10 +761,13 @@ class ProtonWGService:
             body["ExpirationTime"] = round(datetime.now(timezone.utc).timestamp()) + (expire_hours * 3600)
 
         resp = await session.async_api_request("/api/vpn/v1/certificate", jsondata=body)
-        return str(resp.get("SerialNumber", ""))
+        expiration = resp.get("ExpirationTime") or body.get("ExpirationTime")
+        server.expires_at = int(expiration) if not session_only and expiration else None
+        return str(resp.get("SerialNumber") or "")
 
     @staticmethod
     def _write_new_config_file(directory: Path, name: str, text: str) -> Path:
+        validate_stem(name)
         directory.mkdir(parents=True, exist_ok=True)
         num = 1
         while True:
@@ -746,21 +785,31 @@ class ProtonWGService:
         return summarize_job(Path(output_dir or self.output_dir))
 
     def discard_pending_job(self, output_dir: str | None = None) -> bool:
+        if self.gen_state["generating"]:
+            raise ValueError("Pause generation before discarding the queue.")
         removed = clear_job(Path(output_dir or self.output_dir))
         if not self.gen_state["generating"]:
             self.gen_state["pendingJob"] = self.get_pending_job(output_dir)
         return removed
 
     def start_generate(self, server_ids: list[str], wg_options: dict[str, Any]) -> dict[str, Any]:
+        self._require_no_revocation()
         self._require_session()
         if self.gen_state["generating"]:
             return self.gen_state
 
-        selected = [self._servers_by_id[sid] for sid in server_ids if sid in self._servers_by_id]
-        if not selected:
-            raise ValueError("No valid servers selected.")
+        if self.scan_state["scanning"] or not server_ids or not all(s in self._servers_by_id for s in server_ids):
+            raise ValueError("Select servers from the latest completed scan.")
+        selected = [replace(self._servers_by_id[sid]) for sid in dict.fromkeys(server_ids)]
+        validate_stem(wg_options.get("prefix", ""))
+        parse_cooldown_seconds(wg_options.get("cooldown"))
 
         out_dir = str(wg_options.get("outputDir") or self.output_dir).strip() or "./configs"
+        if job_path(out_dir).exists() and load_job(out_dir) is None:
+            raise ValueError("Cannot read the saved queue. Move it aside before generating.")
+        if self.get_pending_job(out_dir):
+            raise ValueError("Resume or discard the unfinished queue in this folder first.")
+        wg_options["outputDir"] = out_dir
         self.output_dir = out_dir
 
         job = new_job(
@@ -793,10 +842,13 @@ class ProtonWGService:
         output_dir: str | None = None,
         override_options: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        self._require_no_revocation()
         self._require_session()
         if self.gen_state["generating"]:
             return self.gen_state
 
+        if self.scan_state["scanning"]:
+            raise ValueError("Wait for the scan to finish before resuming.")
         out_dir = str(output_dir or self.output_dir).strip() or "./configs"
         self.output_dir = out_dir
         job = load_job(Path(out_dir))
@@ -816,6 +868,7 @@ class ProtonWGService:
 
         servers = [server_from_job_dict(item, ServerRecord) for item in remaining_items]
         wg_options = options_from_job_dict(job.get("options", {}), override_options)
+        validate_stem(wg_options["prefix"])
         wg_options["outputDir"] = out_dir
         already_done = len(job["pending"]) - len(servers)
 
@@ -863,43 +916,14 @@ class ProtonWGService:
                 live = {
                     (logical.name, phys.entry_ip, phys.x25519_pk)
                     for logical in session.server_list.logicals
+                    if logical.enabled and int(logical.tier) <= self.max_tier
                     for phys in logical.physical_servers
+                    if getattr(phys, "enabled", True)
                 }
-                done_ids = set(job["done"])
-                filtered_servers: list[ServerRecord] = []
-                kept_pending: list[dict[str, Any]] = []
-                srv_by_jid = {job_id(s.name, s.entry_ip, s.public_key): s for s in servers}
-                for item in job["pending"]:
-                    jid = job_id(
-                        str(item.get("name", "")),
-                        str(item.get("entryIp", "")),
-                        str(item.get("publicKey", "")),
-                    )
-                    if jid in done_ids:
-                        kept_pending.append(item)
-                        continue
-                    if (
-                        str(item.get("name", "")),
-                        str(item.get("entryIp", "")),
-                        str(item.get("publicKey", "")),
-                    ) not in live:
-                        self._add_gen_log(
-                            f"WARNING: {item.get('name')} ({item.get('entryIp')}) is no longer in Proton's server list; removed from job."
-                        )
-                        continue
-                    kept_pending.append(item)
-                    if jid in srv_by_jid:
-                        filtered_servers.append(srv_by_jid[jid])
-
-                job["pending"] = kept_pending
-                save_job(out_dir, job)
-                servers = filtered_servers
-                self.gen_state["total"] = len(kept_pending)
-                self._servers_by_id.update({s.id: s for s in servers})
-                if not servers:
-                    clear_job(out_dir)
-                    self._add_gen_log("No remaining live servers in job.")
-                    return
+                for srv in servers:
+                    if (srv.name, srv.entry_ip, srv.public_key) not in live:
+                        raise ValueError(f"{srv.name} is unavailable on this account. Queue unchanged. "
+                                         "Check your plan or try again later.")
 
             base_cooldown = parse_cooldown_seconds(wg_options.get("cooldown", "auto"))
             cooldown = AdaptiveCooldown(base_cooldown)
@@ -913,6 +937,13 @@ class ProtonWGService:
             default_port = int(wg_options.get("defaultPort") or (51820 if 51820 in self.allowed_udp_ports else self.allowed_udp_ports[0]))
             prefix = str(wg_options.get("prefix", ""))
             ping_timeout = float(wg_options.get("pingTimeout", 2.0))
+            covered = set()
+            if wg_options.get("skipExisting") and not wg_options.get("sessionOnly"):
+                peers = await asyncio.to_thread(local_peers, out_dir)
+                if peers:
+                    for cert in await self.list_certificates():
+                        if cert["expiryState"] == "current":
+                            covered.update(peers.get(cert["serialNumber"], ()))
 
             if len(servers) > 1:
                 self._add_gen_log(
@@ -928,6 +959,14 @@ class ProtonWGService:
                 if self.gen_state["cancelRequested"]:
                     self._add_gen_log("Generation paused — remaining servers saved in .proton-job.json.")
                     break
+                if (srv.entry_ip, srv.public_key) in covered:
+                    self.gen_state["done"] += 1
+                    self.gen_state["skipped"] = self.gen_state.get("skipped", 0) + 1
+                    self._add_gen_log(f"Skipped {srv.name}: local config with a current account certificate.")
+                    if job is not None:
+                        job["done"].append(job_id(srv.name, srv.entry_ip, srv.public_key))
+                        save_job(out_dir, job)
+                    continue
 
                 if last_req is not None and cooldown.next_wait_seconds > 0:
                     if not await self._wait_cooldown(cooldown.next_wait_seconds, last_req):
@@ -967,10 +1006,12 @@ class ProtonWGService:
                         last_req = time.monotonic()
                         retry_after = retry_after_seconds(exc)
                         before = cooldown.seconds
-                        if not cooldown.rate_limited(retry_after):
-                            if job is not None:
-                                job["cooldownSeconds"] = cooldown.seconds
-                                save_job(out_dir, job)
+                        retry = cooldown.rate_limited(retry_after)
+                        if job is not None:
+                            job["lastRequestAt"] = time.time()
+                            job["cooldownSeconds"] = cooldown.next_wait_seconds
+                            save_job(out_dir, job)
+                        if not retry:
                             self.gen_state["paused"] = True
                             self.gen_state["error"] = (
                                 f"Proton API rate limit persists (HTTP 429) on {srv.name}; progress saved for resume."
@@ -991,8 +1032,7 @@ class ProtonWGService:
                 if rate_limit_stopped:
                     break
                 if not keys or not serial:
-                    self._add_gen_log(f"WARNING: Failed to register {srv.name}, skipping.")
-                    continue
+                    raise ValueError(f"Proton did not return a certificate serial for {srv.name}. Resume the saved queue later.")
 
                 if udp_ping_enabled:
                     self._add_gen_log(f"Probing WireGuard UDP handshake on ports {self.allowed_udp_ports}...")
@@ -1042,6 +1082,7 @@ class ProtonWGService:
                         f"# Key for {srv.device_name}\n"
                         f"# Session only = {bool(wg_options.get('sessionOnly', False))}\n"
                         f"# Serial Number = {serial}\n"
+                        f"{expiry_comment(srv.expires_at)}"
                         f"# Non-standard ports = {bool(wg_options.get('safeMode', False))}\n"
                         f"# NetShield = {int(wg_options.get('netshieldLevel', 0))}\n"
                         f"# Moderate NAT = {bool(wg_options.get('moderateNat', False))}\n"
@@ -1122,7 +1163,9 @@ class ProtonWGService:
 
     @staticmethod
     def _safe_conf_path(directory: Path, filename: str) -> Path:
-        if not filename or Path(filename).name != filename or not filename.endswith(".conf"):
+        validate_stem(filename)
+        if (not filename or Path(filename).name != filename or not filename.endswith(".conf")
+                or (directory / filename).is_symlink()):
             raise ValueError("Invalid configuration filename.")
         return directory / filename
 
@@ -1136,7 +1179,10 @@ class ProtonWGService:
         source_m = re.search(r"^\s*#\s*Endpoint port source\s*=\s*(.+)$", text, re.MULTILINE)
         netshield_m = re.search(r"^\s*#\s*NetShield\s*=\s*(\d+)", text, re.MULTILINE)
         stat = path.stat()
+        expires = expiry_timestamp(text)
         return {
+            "expiresAt": expires,
+            "expiryState": "session" if "# Session only = True" in text else expiry_state(expires),
             "filename": path.name,
             "endpointIp": endpoint_m.group(1) if endpoint_m else "",
             "endpointPort": int(endpoint_m.group(2)) if endpoint_m else None,
@@ -1153,7 +1199,7 @@ class ProtonWGService:
         directory = Path(output_dir or self.output_dir)
         if not directory.is_dir():
             return []
-        files = sorted(directory.glob("*.conf"), key=lambda p: p.stat().st_mtime, reverse=True)
+        files = sorted(config_files(directory), key=lambda p: p.stat().st_mtime, reverse=True)
         return [self._parse_conf_summary(p) for p in files]
 
     def get_config_detail(self, filename: str, output_dir: str | None = None) -> dict[str, Any]:
@@ -1183,7 +1229,7 @@ class ProtonWGService:
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             if directory.is_dir():
-                for conf in sorted(directory.glob("*.conf")):
+                for conf in sorted(config_files(directory)):
                     zf.write(conf, arcname=conf.name)
         return buf.getvalue()
 
@@ -1244,12 +1290,28 @@ class ProtonWGService:
                     "serialNumber": str(cert.get("SerialNumber", "")),
                     "deviceName": cert.get("DeviceName") or "(unnamed)",
                     "expiresAt": exp_str,
+                    "expiryState": expiry_state(exp if isinstance(exp, (int, float)) else None),
                     "mode": cert.get("Mode", "persistent"),
                 }
             )
         return items
 
     async def revoke_certificate(self, serial_number: str) -> int:
+        if self._revocation_task is asyncio.current_task():
+            return await self._delete_certificate(serial_number)
+        self._begin_revocation()
+        try:
+            return await self._delete_certificate(serial_number)
+        finally:
+            self._revocation_task = None
+
+    def _begin_revocation(self) -> None:
+        self._require_no_revocation()
+        if self.gen_state["generating"] or self.restoring_session:
+            raise ValueError("Wait for session restoration or generation to finish first.")
+        self._revocation_task = asyncio.current_task()
+
+    async def _delete_certificate(self, serial_number: str) -> int:
         session = self._require_session()
         try:
             resp = await session.async_api_request(
@@ -1277,6 +1339,17 @@ class ProtonWGService:
 
     async def revoke_all_certificates(self) -> dict[str, Any]:
         """Revoke all persistent certificates across Proton API batches with 429 backoff."""
+        self._begin_revocation()
+        try:
+            return await self._revoke_batches(self._require_session())
+        finally:
+            self._revocation_task = None
+
+    async def _revoke_batches(self, account: VPNSession) -> dict[str, Any]:
+        def check_account() -> None:
+            if self.session is not account or not account.authenticated:
+                raise ValueError("The account changed. Certificate revocation stopped.")
+
         cooldown = AdaptiveCooldown(COOLDOWN_REVOKE_START)
         revoked = 0
         total_seen = 0
@@ -1285,6 +1358,7 @@ class ProtonWGService:
         for _ in range(50):
             while True:
                 try:
+                    check_account()
                     certs = await self.list_certificates()
                     break
                 except ProtonAPIError as exc:
@@ -1305,6 +1379,7 @@ class ProtonWGService:
                         await asyncio.sleep(cooldown.next_wait_seconds)
                     requests += 1
                     try:
+                        check_account()
                         count = await self.revoke_certificate(serial)
                         cooldown.succeeded()
                         if count > 0:

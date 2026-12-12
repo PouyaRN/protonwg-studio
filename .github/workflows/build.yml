@@ -7,10 +7,41 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+env:
+  WINDOWS_ASSET: ProtonWG-Studio-Windows-x64.exe
+  SIGNPATH_ORG_ID: ${{ vars.SIGNPATH_ORG_ID || '84690765-08d3-4970-a5cc-dcaf9a4875bf' }}
+  SIGNPATH_PROJECT_SLUG: ${{ vars.SIGNPATH_PROJECT_SLUG || 'protonwg-studio' }}
 
 jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.11"
+      - name: Check release version and offline tests
+        run: |
+          python -m pip install -r requirements.txt
+          python - <<'PY'
+          import os, tomllib
+          from pathlib import Path
+          from core import __version__
+          assert tomllib.loads(Path("pyproject.toml").read_text())["project"]["version"] == __version__
+          if os.environ["GITHUB_REF_TYPE"] == "tag":
+              assert os.environ["GITHUB_REF_NAME"] == "v" + __version__
+          PY
+          python -m unittest discover -s tests -v
+          node --check ui/app.js
+          bash -n scripts/sign-test.sh
+          bash -n scripts/verify-test-signature.sh
+
   build:
+    needs: test
     strategy:
       fail-fast: false
       matrix:
@@ -40,10 +71,12 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
 
       - name: Set up Python 3.11
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.11"
 
@@ -120,102 +153,136 @@ jobs:
           tar -czf "release/${{ matrix.asset }}" -C dist ProtonWG-Studio
 
       - name: Upload build artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: ${{ matrix.artifact }}
+          name: ${{ matrix.platform == 'windows' && 'unsigned-windows' || matrix.artifact }}
           path: release/${{ matrix.asset }}
+          if-no-files-found: error
 
-  release:
-    needs: build
-    runs-on: ubuntu-latest
+  sign-windows:
     if: startsWith(github.ref, 'refs/tags/v')
-
+    needs: build
+    runs-on: ${{ vars.SIGNPATH_POLICY_SLUG && vars.SIGNPATH_POLICY_SLUG != 'test-signing' && 'windows-latest' || 'ubuntu-24.04' }}
+    permissions:
+      actions: read
+      contents: read
+    env:
+      POLICY: ${{ vars.SIGNPATH_POLICY_SLUG || 'test-signing' }}
     steps:
-      - name: Download all release artifacts
-        uses: actions/download-artifact@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          path: release-assets
-          merge-multiple: true
-
-      - name: Sign Windows binary via SignPath
+          persist-credentials: false
+      - name: Download raw PE for test signing
+        if: env.POLICY == 'test-signing'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: unsigned-windows
+          path: unsigned
+      - name: Request test signature
+        if: env.POLICY == 'test-signing'
         env:
           SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
-          SIGNPATH_ORG_ID: ${{ vars.SIGNPATH_ORG_ID || '84690765-08d3-4970-a5cc-dcaf9a4875bf' }}
-          SIGNPATH_PROJECT_SLUG: ${{ vars.SIGNPATH_PROJECT_SLUG || 'protonwg-studio' }}
-          SIGNPATH_POLICY_SLUG: ${{ vars.SIGNPATH_POLICY_SLUG || 'test-signing' }}
-        if: env.SIGNPATH_API_TOKEN != ''
+        run: |
+          mkdir signed
+          bash scripts/sign-test.sh "unsigned/$WINDOWS_ASSET" "signed/$WINDOWS_ASSET"
+      - name: Check pinned test certificate and Authenticode digest
+        if: env.POLICY == 'test-signing'
+        env:
+          SIGNPATH_TEST_SHA256: ${{ vars.SIGNPATH_TEST_SHA256 }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y osslsigncode
+          bash scripts/verify-test-signature.sh "signed/$WINDOWS_ASSET"
+
+      # The trusted build integration needs the original GitHub artifact, not a re-upload.
+      - name: Locate Windows artifact for release signing
+        if: env.POLICY != 'test-signing'
+        id: artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED: ${{ vars.SIGNPATH_RELEASE_SHA256 }}
+        shell: pwsh
+        run: |
+          if ($env:EXPECTED -notmatch '^[0-9A-Fa-f]{64}$') { throw 'Set SIGNPATH_RELEASE_SHA256 first.' }
+          $id = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID/artifacts?name=unsigned-windows" --jq '.artifacts[0].id'
+          if ($id -notmatch '^\d+$') { throw 'Windows artifact missing.' }
+          "id=$id" >> $env:GITHUB_OUTPUT
+      - name: Submit verified GitHub artifact to SignPath
+        if: env.POLICY != 'test-signing'
+        uses: SignPath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ env.SIGNPATH_ORG_ID }}
+          project-slug: ${{ env.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ env.POLICY }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG }}
+          github-artifact-id: ${{ steps.artifact.outputs.id }}
+          output-artifact-directory: signed
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+      - name: Require trusted, timestamped Windows signature from the configured signer
+        if: env.POLICY != 'test-signing'
+        env:
+          EXPECTED: ${{ vars.SIGNPATH_RELEASE_SHA256 }}
+        shell: pwsh
+        run: |
+          $sig = Get-AuthenticodeSignature -LiteralPath "signed/$env:WINDOWS_ASSET"
+          if ($sig.Status -ne 'Valid' -or !$sig.TimeStamperCertificate) { throw "Invalid signature or timestamp. $($sig.Status)" }
+          $hash = $sig.SignerCertificate.GetCertHashString([System.Security.Cryptography.HashAlgorithmName]::SHA256)
+          if ($hash -ne $env:EXPECTED) { throw 'Unexpected release certificate.' }
+      - name: Upload verified Windows binary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ProtonWG-Studio-Windows-x64
+          path: signed/${{ env.WINDOWS_ASSET }}
+          if-no-files-found: error
+
+  release:
+    needs: sign-windows
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Collect only release artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: ProtonWG-Studio-*
+          path: release-assets
+          merge-multiple: true
+      - name: Check final files and write SHA256 checksums
+        working-directory: release-assets
         run: |
           set -euo pipefail
-          API_BASE="https://app.signpath.io/API/v1/${SIGNPATH_ORG_ID}/SigningRequests"
-          CREATE_RESP=$(curl -fsS -X POST "$API_BASE" \
-            -H "Authorization: Bearer ${SIGNPATH_API_TOKEN}" \
-            -F "ProjectSlug=${SIGNPATH_PROJECT_SLUG}" \
-            -F "SigningPolicySlug=${SIGNPATH_POLICY_SLUG}" \
-            -F "Description=GitHub Actions release ${GITHUB_REF_NAME} (${GITHUB_SHA})" \
-            -F "Artifact=@release-assets/ProtonWG-Studio-Windows-x64.exe")
-          REQ_ID=$(echo "$CREATE_RESP" | jq -r '.signingRequestId // empty')
-          if [ -z "$REQ_ID" ]; then
-            echo "Failed to parse signingRequestId from SignPath response: $CREATE_RESP"
-            exit 1
-          fi
-          echo "Created SignPath signing request: $REQ_ID"
-
-          STATUS=""
-          SIGNED_URL=""
-          for i in $(seq 1 60); do
-            STATUS_RESP=$(curl -fsS -H "Authorization: Bearer ${SIGNPATH_API_TOKEN}" "${API_BASE}/${REQ_ID}")
-            STATUS=$(echo "$STATUS_RESP" | jq -r '.status // empty')
-            IS_FINAL=$(echo "$STATUS_RESP" | jq -r '.isFinalStatus // false')
-            WEB_LINK=$(echo "$STATUS_RESP" | jq -r '.webLink // empty')
-            echo "Poll #${i}: status=${STATUS} isFinalStatus=${IS_FINAL} ${WEB_LINK}"
-            if [ "$IS_FINAL" = "true" ]; then
-              SIGNED_URL=$(echo "$STATUS_RESP" | jq -r '.signedArtifactLink // empty')
-              break
-            fi
-            sleep 5
-          done
-
-          if [ "$STATUS" != "Completed" ]; then
-            echo "SignPath signing did not complete successfully (final status: ${STATUS})"
-            exit 1
-          fi
-
-          if [ -z "$SIGNED_URL" ]; then
-            SIGNED_URL="${API_BASE}/${REQ_ID}/SignedArtifact"
-          fi
-
-          curl -fsSL -H "Authorization: Bearer ${SIGNPATH_API_TOKEN}" \
-            -o release-assets/ProtonWG-Studio-Windows-x64.exe.signed \
-            "$SIGNED_URL"
-
-          python3 -c "p='release-assets/ProtonWG-Studio-Windows-x64.exe.signed'; assert open(p,'rb').read(2)==b'MZ', 'Invalid PE header'; print('Verified signed PE binary size:', len(open(p,'rb').read()))"
-          mv -f release-assets/ProtonWG-Studio-Windows-x64.exe.signed release-assets/ProtonWG-Studio-Windows-x64.exe
-
-      - name: Generate SHA256 checksums
+          files=("$WINDOWS_ASSET" ProtonWG-Studio-{Linux-{arm64,x64}.tar.gz,macOS-{arm64,x64}.zip})
+          test "$(find . -type f | wc -l)" = 5
+          for file in "${files[@]}"; do test -s "$file"; done
+          sha256sum "${files[@]}" > SHA256SUMS.txt
+          sha256sum --check SHA256SUMS.txt
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          POLICY: ${{ vars.SIGNPATH_POLICY_SLUG || 'test-signing' }}
         run: |
-          cd release-assets
-          sha256sum ProtonWG-Studio-* > SHA256SUMS.txt
-          cat SHA256SUMS.txt
+          if [[ "$GITHUB_REF_NAME" == v1.1.0 ]]; then
+            cat > notes.md <<'NOTES'
+          ## What's new in 1.1.0
+          - Narrow-window layout with a slide-out menu, filter sheet and quick actions.
+          - Choose the top results, combine server types and save settings on this device.
+          - Inspect expiry dates, skip covered peers and protect unfinished queues.
+          - CLI country and type filters, expiry-aware renewal and safer debug logs.
 
-      - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          generate_release_notes: true
-          files: release-assets/*
-          body: |
-            ## Prebuilt Binaries
+          NOTES
+          fi
+          cat >> notes.md <<'NOTES'
+          ## Downloads
+          Choose the Windows x64 executable, a macOS ZIP for Apple Silicon (arm64) or Intel (x64), or a Linux archive for arm64 or x64. Verify your download against `SHA256SUMS.txt`.
 
-            - **Windows (`x64`)**: `ProtonWG-Studio-Windows-x64.exe` (also runs on Windows ARM64)
-            - **macOS (`Apple Silicon / arm64`)**: `ProtonWG-Studio-macOS-arm64.zip`
-            - **macOS (`Intel / x64`)**: `ProtonWG-Studio-macOS-x64.zip`
-            - **Linux (`x64`)**: `ProtonWG-Studio-Linux-x64.tar.gz`
-            - **Linux (`arm64`)**: `ProtonWG-Studio-Linux-arm64.tar.gz`
-            - **Checksums**: `SHA256SUMS.txt`
-
-            ### Code Signing
-            Free code signing for Windows releases is provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
-
-            ### First-Run Notes
-            - **Windows SmartScreen**: Click **More info → Run anyway** on the first launch if running an unsigned build.
-            - **macOS Gatekeeper**: After unzipping, run `xattr -cr ProtonWG-Studio.app` or right-click → **Open**.
-            - **Linux**: Extract and run `./ProtonWG-Studio` (or `./ProtonWG-Studio --web` if WebKitGTK is not installed).
+          ### [Code signing policy](https://github.com/PouyaRN/protonwg-studio#code-signing-policy)
+          NOTES
+          if [[ "${POLICY,,}" == test-signing ]]; then
+            echo 'The Windows executable has a **self-signed SignPath test signature**. Windows does not trust this publisher by default. This is not a SignPath Foundation production certificate.' >> notes.md
+          else
+            echo 'The Windows executable has a verified, timestamped Authenticode release signature through SignPath.' >> notes.md
+          fi
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "ProtonWG Studio $GITHUB_REF_NAME" --notes-file notes.md --generate-notes release-assets/*

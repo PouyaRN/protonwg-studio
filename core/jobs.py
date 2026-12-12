@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -170,6 +171,7 @@ def options_to_job_dict(wg_options: dict[str, Any]) -> dict[str, Any]:
         "expirehours": str(int(wg_options.get("expireHours", 8760))),
         "portfiles": str(bool(wg_options.get("portFiles", False))),
         "udpPing": bool(wg_options.get("udpPing", True)),
+        "skipExisting": bool(wg_options.get("skipExisting", False)),
         "defaultPort": wg_options.get("defaultPort"),
         "prefix": str(wg_options.get("prefix", "")),
         "cooldown": cooldown_val,
@@ -194,6 +196,7 @@ def options_from_job_dict(
         "expireHours": _parse_int(opts.get("expirehours"), int(base.get("expireHours", 8760))) or 8760,
         "portFiles": _parse_bool(opts.get("portfiles"), bool(base.get("portFiles", False))),
         "udpPing": _parse_bool(opts.get("udpPing"), bool(base.get("udpPing", True))),
+        "skipExisting": _parse_bool(opts.get("skipExisting"), bool(base.get("skipExisting", False))),
         "defaultPort": _parse_int(opts.get("defaultPort"), base.get("defaultPort")),
         "prefix": str(opts.get("prefix") if opts.get("prefix") is not None else base.get("prefix", "")),
         "cooldown": _parse_cooldown_opt(opts.get("cooldown"), base.get("cooldown", "auto")),
@@ -206,11 +209,13 @@ def save_job(output_dir: str | Path, job: dict[str, Any]) -> Path:
     job["updated"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     path = job_path(output_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_name(path.name + ".tmp")
-    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        json.dump(job, fh, indent=1)
-    os.replace(temp, path)
+    fd, temp = tempfile.mkstemp(dir=path.parent, prefix=".proton-job-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(job, fh, indent=1)
+        os.replace(temp, path)
+    finally:
+        Path(temp).unlink(missing_ok=True)
     return path
 
 
@@ -240,7 +245,7 @@ def new_job(
 def load_job(output_dir: str | Path) -> Optional[dict[str, Any]]:
     """Load and validate .proton-job.json from output_dir if present."""
     path = job_path(output_dir)
-    if not path.is_file():
+    if path.is_symlink() or not path.is_file():
         return None
     try:
         job = json.loads(path.read_text(encoding="utf-8"))
@@ -249,6 +254,10 @@ def load_job(output_dir: str | Path) -> Optional[dict[str, Any]]:
             or job.get("version") != JOB_VERSION
             or not isinstance(job.get("pending"), list)
             or not isinstance(job.get("done"), list)
+            or not isinstance(job.get("options", {}), dict)
+            or not all(isinstance(key, str) for key in job["done"])
+            or not all(isinstance(item, dict) and all(isinstance(item.get(k), str)
+                       for k in ("entryIp", "name", "publicKey")) for item in job["pending"])
         ):
             return None
         return job

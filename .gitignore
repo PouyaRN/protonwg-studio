@@ -9,6 +9,7 @@ configs/
 *.conf
 proton-servers.txt
 .proton-job.json
+.proton-job-*.tmp
 
 # Build / packaging artifacts
 build/

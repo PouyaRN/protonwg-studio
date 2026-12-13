@@ -9,7 +9,8 @@ const state = {
   tab: "scanner", theme: localStorage.getItem("pwg_theme") || "dark",
   authenticated: false, scanning: false, generating: false, scanned: false,
   revoking: false, remoteRevoking: false,
-  selectedIds: new Set(), servers: [], hint: "", proxy: "", netshield: 2,
+  selectedIds: new Set(), servers: [], proxy: "", netshield: 2,
+  scanTitle: "", scanSummary: "",
   pendingJob: null, scanTimer: null, genTimer: null,
 };
 const show = (id, visible) => $(id).classList.toggle("hidden", !visible);
@@ -124,6 +125,7 @@ function setChoices(id, choices, label, selected = $(id).value) {
   const select = $(id);
   select.replaceChildren(new Option(label, ""), ...choices.map(v => new Option(String(v), String(v))));
   select.value = choices.map(String).includes(String(selected)) ? selected : "";
+  studioControls.sync(select);
 }
 
 function setCountries(data) {
@@ -135,10 +137,13 @@ function updateActions() {
   const count = state.selectedIds.size;
   const busy = state.scanning || state.generating || state.revoking || state.remoteRevoking;
   $("headerScanBtn").disabled = busy;
-  $("scanLabel").textContent = state.scanning ? "Scanning" : state.scanned ? "Rescan" : "Scan";
+  show("headerScanBtn", state.authenticated);
+  show("emptyAction", !state.authenticated);
+  $("scanLabel").textContent = state.scanning ? "Scanning…" : state.scanned ? "Rescan" : "Scan servers";
+  $("headerScanBtn").querySelector("use").setAttribute("href", state.scanned ? "#ic-refresh" : "#ic-radar");
   $("generateBtn").disabled = !count || busy || !state.authenticated;
-  $("generateLabel").textContent = count && matchMedia("(max-width: 680px)").matches ? `Generate (${count})` : "Generate";
-  $("selectedCountLabel").textContent = count ? `${count} selected` : "";
+  $("generateLabel").textContent = matchMedia("(max-width: 680px)").matches ? "Generate" : "Generate configs";
+  $("selectedCountLabel").textContent = `${count} selected`;
   show("clearSelection", count > 0);
   $("logoutBtn").disabled = busy;
   $("resumeJobBtn").disabled = busy;
@@ -201,6 +206,7 @@ async function refreshStatus() {
   }
   if (st.scanning && !state.scanning) pollScan();
   if (st.generating && !state.generating) pollGenerate();
+  syncControls();
   renderServerTable();
 }
 
@@ -261,6 +267,14 @@ function syncControls() {
     + opts.features.length + opts.serverTypes.length;
   $("filterLabel").textContent = count ? `Filters · ${count}` : "Filters";
   $("selectTop").textContent = "Top " + Number($("topCount").value);
+  $("planSummary").textContent = $("filterTier").selectedOptions[0]?.textContent || "Automatic";
+  $("routeSummary").textContent = `${$("filterCountry").value || "Any"} → ${$("filterExitCountry").value || "Any"}`;
+  $("typeSummary").textContent = all("[data-type][aria-pressed=true]").map(b => b.textContent).join(", ") || "All types";
+  $("featureSummary").textContent = all("[data-feat][aria-pressed=true]").map(b => b.textContent).join(", ") || "None";
+  $("loadSummary").textContent = slider.value + "%";
+  $("checkSummary").textContent = method === "none" ? "Off" : $("filterPingMethod").selectedOptions[0]?.textContent;
+  show("directNote", opts.pingEnabled);
+  all("select").forEach(studioControls.sync);
 }
 
 function restorePreferences(prefs) {
@@ -376,26 +390,30 @@ function serverRow(s) {
 
 function renderServerTable() {
   const rows = state.visible = filteredServers();
-  show("resultsTools", state.scanned && state.servers.length > 0);
+  const results = state.servers.length > 0;
+  $("discovery").classList.toggle("has-results", results);
+  show("scanSetup", !results);
+  show("resultsPanel", results);
   show("serverTable", rows.length > 0);
-  show("emptyState", !rows.length);
+  show("emptyState", results && !rows.length);
+  if (state.scanning || state.scanned) {
+    $("scanTitle").textContent = state.scanTitle;
+    $("scanSummaryText").textContent = state.scanSummary;
+  } else {
+    $("scanTitle").textContent = state.authenticated ? "Ready to scan" : "Find a WireGuard server";
+    $("scanSummaryText").textContent = state.authenticated
+      ? "Scan the servers on your plan, then select the ones you want to use."
+      : "Sign in to scan the servers on your Proton VPN plan.";
+  }
   $("visibleCount").textContent = `${rows.length} server${rows.length === 1 ? "" : "s"}`;
+  const countries = new Set(rows.map(s => s.exitCountry).filter(Boolean)).size;
+  const best = rows.reduce((min, s) => Math.min(min, s.ping ?? Infinity), Infinity);
+  $("visibleStats").textContent = [
+    countries && `${countries} ${countries === 1 ? "country" : "countries"}`,
+    Number.isFinite(best) && `Best latency ${Math.round(best)} ms`,
+  ].filter(Boolean).join(" · ");
   $("selectTop").disabled = !rows.length;
   $("serverTableBody").replaceChildren(...rows.map(serverRow));
-  if (!rows.length) {
-    const filtered = state.servers.length > 0;
-    const [title, message, label, callback] = !state.authenticated
-      ? ["Find a Proton server","Sign in to see the servers included in your plan.","Sign in to Proton",() => switchTab("account")]
-      : state.scanning ? ["Checking servers", "Results will appear here as soon as the scan finishes."]
-      : filtered ? ["No matching servers","Try another search or clear the filters.","Clear filters",clearFilters]
-      : state.scanned ? ["No servers found",state.hint || "Adjust the filters and scan again.","Edit filters",() => $("filtersSheet").showModal()]
-      : ["Find a Proton server","Choose filters or scan the servers available on your plan.","Scan servers",startScan];
-    $("emptyTitle").textContent = title;
-    $("emptyText").textContent = message;
-    show("emptyAction", !!label);
-    $("emptyAction").textContent = label || "";
-    $("emptyAction").onclick = callback || null;
-  }
   updateActions();
 }
 
@@ -419,6 +437,8 @@ async function pollScan() {
   clearTimeout(state.scanTimer);
   state.scanning = true;
   state.scanned = false;
+  state.scanTitle = "Checking servers";
+  state.scanSummary = "Getting the server list…";
   state.servers = [];
   state.selectedIds.clear();
   renderServerTable();
@@ -428,27 +448,27 @@ async function pollScan() {
       if (st.scanning) {
         const pct = st.total ? 100 * st.progress / st.total : 10;
         $("scanProgressBar").style.width = pct + "%";
-        $("scanSummaryText").textContent = st.phase === "pinging"
+        $("scanSummaryText").textContent = state.scanSummary = st.phase === "pinging"
           ? `Checking ${st.progress} of ${st.total} addresses…` : "Getting the server list…";
         state.scanTimer = setTimeout(tick, 500);
         return;
       }
-      state.scanned = true;
-      state.hint = st.hint;
       if (st.error) throw new Error(st.error);
       state.servers = st.servers || [];
       setCountries(st);
       syncControls();
       const tested = state.servers.some(s => s.ping != null) || st.unreachableCount;
-      $("scanSummaryText").textContent = tested
+      state.scanTitle = state.servers.length ? "Scan complete" : "No servers found";
+      state.scanSummary = !state.servers.length ? st.hint || "Adjust your filters and scan again." : tested
         ? `${st.reachableCount} reachable · ${st.unreachableCount} unreachable`
         : `${st.reachableCount} found · No reachability results`;
     } catch (err) {
-      state.hint = err.message;
-      $("scanSummaryText").textContent = "Scan interrupted";
+      state.scanTitle = "Scan interrupted";
+      state.scanSummary = err.message;
       showToast(err.message, "error");
     }
     state.scanning = false;
+    state.scanned = true;
     $("scanProgressBar").style.width = "0";
     renderServerTable();
     $("serverScroll").scrollTop = 0;
@@ -677,6 +697,12 @@ function initEvents() {
   };
   $("optionsSheet").addEventListener("close", layoutOptions);
   $("openFilters").onclick = () => $("filtersSheet").showModal();
+  $("emptyAction").onclick = () => switchTab("account");
+  $("clearResults").onclick = clearFilters;
+  all("[data-setting]").forEach(button => button.onclick = () => {
+    $("filtersSheet").showModal();
+    studioControls.focus($(button.dataset.setting));
+  });
   all("[data-close]").forEach(btn => btn.onclick = () => btn.closest("dialog").close());
   all("dialog").forEach(dialog => {
     dialog.addEventListener("close",() => {

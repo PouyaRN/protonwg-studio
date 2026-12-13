@@ -22,6 +22,7 @@ async function check(browser) {
   page.setDefaultTimeout(5500);
   const errors = [];
   let authenticated = false;
+  let checking = false;
   let prefs = null;
   let options = null;
   let finishRevoke;
@@ -33,7 +34,7 @@ async function check(browser) {
     const url = new URL(req.url());
     const file = decodeURIComponent(url.pathname);
     if (url.origin !== "http://127.0.0.1:8888") return route.abort();
-    if (["/","/ui/assets/styles.css","/ui/assets/icon.png","/ui/app.js"].includes(file)) {
+    if (["/","/ui/assets/styles.css","/ui/assets/icon.png","/ui/controls.js","/ui/app.js"].includes(file)) {
       const asset = file === "/" ? "ui/index.html" : file.slice(1);
       return route.fulfill({path:path.join(__dirname,"..",asset),
         headers: {"Content-Security-Policy":"default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'"}});
@@ -50,8 +51,14 @@ async function check(browser) {
       case "/api/auth/2fa": authenticated = true; json = {authenticated}; break;
       case "/api/auth/logout": authenticated = false; json = {authenticated}; break;
       case "/api/generate/job": json = {job:null}; break;
-      case "/api/servers/scan": json = {scanning:true}; break;
-      case "/api/servers/state": json = {scanning:false,phase:"done",servers:[...servers].reverse(),countries,exitCountries:countries,
+      case "/api/servers/scan": checking = true; json = {scanning:true}; break;
+      case "/api/servers/state":
+        if (checking) {
+          checking = false;
+          json = {scanning:true,phase:"pinging",progress:5,total:11};
+          break;
+        }
+        json = {scanning:false,phase:"done",servers:[...servers].reverse(),countries,exitCountries:countries,
         reachableCount:servers.length,unreachableCount:2}; break;
       case "/api/generate/start": options = req.postDataJSON(); json = {generating:true}; break;
       case "/api/generate/state": json = {generating:false,done:3,total:3,createdFiles:[filename],logs:["<img>"]}; break;
@@ -70,16 +77,78 @@ async function check(browser) {
     await page.locator('[data-nav="'+tab+'"]').click();
   };
   const capture = async name => {
-    await page.waitForTimeout(140);
+    await page.evaluate(async () => {
+      await Promise.allSettled(document.getAnimations().filter(a =>
+        a.effect.getTiming().iterations !== Infinity).map(a => a.finished));
+    });
     const overflow = await page.evaluate(() => Array.from(document.querySelectorAll(
-      "body,#workspace,.view-section,#discovery,.server-scroll,.composer,.options-content,dialog[open],.sheet-body,#sidebar,.card"
+      "body,#workspace,.view-section,#discovery,.server-scroll,.scan-overview,.scan-panel,.selection-bar,.options-content,dialog[open],.sheet-body,#sidebar,.card"
     )).filter(el => el.clientWidth && el.scrollWidth > el.clientWidth+2).map(el => [el.id || el.className,el.clientWidth,el.scrollWidth]));
-    if (dir) await page.screenshot({path:path.join(dir,name+".png")});
+    if (dir) await page.screenshot({path:path.join(dir,name+".png"),animations:"disabled"});
     assert.deepEqual(overflow,[],name+" overflow: "+JSON.stringify(overflow));
   };
   await page.goto("http://127.0.0.1:8888/");
   await page.getByText("v" + version).waitFor();
+  assert.equal(await page.locator("#titlebar").isVisible(), false);
+  assert.equal(await page.locator(".brand img").evaluate(img => img.naturalWidth), 1024);
+  assert.equal(await page.locator("#filterSearch").isVisible(), false);
+  // Simulate the desktop bridge after confirming the plain browser has no chrome.
+  await page.evaluate(() => {
+    window.actions = [];
+    window.pywebview = {api: {
+      window_action: async action => {
+        window.actions.push(action);
+        if (action === "toggle") window.studioMaximized(!document.body.classList.contains("maximized"));
+        return document.body.classList.contains("maximized");
+      },
+      resize_window: async () => {},
+    }};
+    window.dispatchEvent(new CustomEvent("pywebviewready"));
+  });
+  await page.locator("#titlebar").waitFor();
+  await click("windowMaximize");
+  assert.equal(await page.getAttribute("#windowMaximize","title"),"Maximize");
+  await page.dblclick("#dragRegion");
+  assert.equal(await page.getAttribute("#windowMaximize","title"),"Restore");
   await capture("welcome");
+  await page.locator('[data-setting="filterCountry"]').click();
+  assert.equal(await page.evaluate(() => document.activeElement.id), "filterCountryButton");
+  await click("filterCountryButton");
+  await page.keyboard.press("f");
+  await page.keyboard.press("Enter");
+  assert.equal(await page.inputValue("#filterCountry"), "FI");
+  await click("filterPingMethodButton");
+  await page.getByRole("option",{name:"Off · sort by load"}).click();
+  assert(await page.locator("#filterSortButton").isDisabled());
+  await click("applyFilters");
+  assert.equal(await page.textContent("#routeSummary"), "FI → Any");
+  assert.equal(await page.textContent("#checkSummary"), "Off");
+  await click("openFilters");
+  await click("windowMinimize");
+  assert.equal(await page.evaluate(() => window.actions.at(-1)), "minimize");
+  assert(await page.locator("#filtersSheet").isVisible());
+  await click("resetFilters");
+  await click("applyFilters");
+  assert.equal(await page.textContent("#filterCountryButton"), "Any country");
+  assert.equal(await page.textContent("#filterSortButton"), "Best score");
+  assert(await page.locator("#filterSortButton").isEnabled());
+  await click("optCooldownButton");
+  await capture("dropdown");
+  const menu = page.getByRole("listbox");
+  const bounds = await menu.boundingBox();
+  assert(bounds && bounds.y >= 0 && bounds.y + bounds.height <= 900);
+  await page.keyboard.press("Escape");
+  assert.equal(await menu.count(),0);
+  await click("optSessionOnlyButton");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  assert(await page.locator("#optExpireDays").isDisabled());
+  await click("optSessionOnlyButton");
+  await page.getByRole("option",{name:"Persistent"}).click();
+  assert(await page.locator("#optExpireDays").isEnabled());
+  await page.setViewportSize({width:360,height:520});
+  await capture("welcome-small");
+  await page.setViewportSize({width:1440,height:900});
   await click("emptyAction");
   await page.fill("#loginUsername","demo@example.com");
   await page.fill("#loginPassword","example");
@@ -87,11 +156,22 @@ async function check(browser) {
   await page.fill("#twofaCode","123456");
   await page.click("#twofaForm button");
   await click("headerScanBtn");
+  await page.getByText("Checking 5 of 11 addresses…").waitFor();
+  assert(await page.locator("#headerScanBtn").isDisabled());
   await page.locator("#serverTableBody tr").first().waitFor();
+  assert.equal(await page.textContent("#visibleStats"),"8 countries · Best latency 42 ms");
+  await page.fill("#filterSearch","NL");
+  assert.equal(await page.textContent("#visibleStats"),"1 country · Best latency 58 ms");
+  await page.fill("#filterSearch","no matching server");
+  await page.getByText("No matching servers").waitFor();
+  await click("clearResults");
   const firstResult = page.locator("#serverTableBody .route").first();
-  await page.selectOption("#filterSort", "lowload");
+  await click("filterSortButton");
+  await page.getByRole("option",{name:"Lowest load"}).click();
   assert.equal(await firstResult.textContent(), "CH#12");
-  await page.selectOption("#filterSort", "bestscore");
+  await click("filterSortButton");
+  await page.keyboard.press("Home");
+  await page.keyboard.press("Enter");
   assert.equal(await firstResult.textContent(), "FI#70");
   await click("openFilters");
   await page.fill("#topCount","3");
@@ -120,10 +200,20 @@ async function check(browser) {
   await click("applyFilters");
   await click("openOptions");
   await capture("settings");
+  await click("optDefaultPortButton");
+  await capture("settings-dropdown");
+  await page.keyboard.press("Escape");
+  assert.equal(await menu.count(), 0);
+  assert(await page.locator("#optionsSheet").isVisible());
+  await click("optDefaultPortButton");
+  await page.getByRole("option",{name:"443",exact:true}).click();
+  await page.click('[data-netshield="1"]');
   await click("closeOptions");
   await click("generateBtn");
   await page.locator("#viewGenerated").waitFor();
   assert.deepEqual(options.serverIds,["server-0","server-1","server-2"]);
+  assert.equal(options.defaultPort,443);
+  assert.equal(options.netshieldLevel,1);
   assert.equal(await page.locator("#genLogTail img").count(),0);
   await click("viewGenerated");
   await page.getByText(filename,{exact:true}).first().waitFor();
@@ -156,6 +246,8 @@ async function check(browser) {
   await capture("account");
   await nav("scanner");
   assert.equal(await page.locator("#serverTableBody tr").count(),0);
+  await click("windowClose");
+  assert.equal(await page.evaluate(() => window.actions.at(-1)), "close");
   assert.deepEqual(errors,[]);
   console.log("Passed UI smoke test on " + browser.browserType().name());
 }

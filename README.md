@@ -6,11 +6,13 @@ Generate WireGuard configurations for your Proton VPN account on Windows, macOS 
 
 ![Server scanner in dark mode with sample data](docs/screenshots/dashboard.png)
 
-## What's new in 1.1
+## Using the scanner in 1.2
 
-Version 1.1.1 checks saved queues before requesting certificates, restores the correct order when switching to **Best score**, and disables conflicting actions during revocation. Windows file properties now include the product name and version.
+The desktop app opens maximized. Double-click the title bar to restore or maximize the window. Drag its edges to resize it. In browser mode, use the browser's own window controls.
 
-- Search results and start scans from the bottom action bar. In a narrow window, use the menu for navigation and the sliders button for WireGuard settings.
+- Review [Scan settings](docs/screenshots/scan-settings.png) before starting. Choose any row to edit its filter. Sign in and select **Scan servers**.
+- Search by server name, IP or country above the results. The country count and best latency follow the visible results. Select servers, then choose **Generate configs** below the table.
+- In a narrow window, use the menu for navigation and the sliders button for [WireGuard settings](docs/screenshots/settings.png). Use the arrow keys or type to find an option, press Enter to choose it and Escape to dismiss the list.
 - Combine **Server types** to match any selected type. **Required features** must all be present. Normal servers exclude Secure Core and Tor. Entry and exit countries are separate filters.
 - **Top 15** selects the first 15 visible results in the current sort order. Change the number in Filters. Select **Off** under reachability to list servers by load without pinging them. The optional UDP handshake during generation has its own switch.
 - **Save settings & filters** remembers the current filters, theme, output folder and WireGuard options on this device. Reset clears saved defaults without deleting configs. Scan again after expanding a filter to include more servers.

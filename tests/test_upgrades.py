@@ -436,11 +436,15 @@ class TestServerAndUI(unittest.TestCase):
 
             st_css, css_body = _http_request(f"{base_url}/ui/assets/styles.css")
             self.assertEqual(st_css, 200)
-            self.assertIn("bg-proton-500", css_body)
+            self.assertIn("#6d4aff", css_body.lower())
+            self.assertIn("#choiceList", css_body)
+            self.assertIn("#titlebar", css_body)
             self.assertIn("pwg-slider", css_body)
 
-            st_js, _ = _http_request(f"{base_url}/ui/app.js")
-            self.assertEqual(st_js, 200)
+            for asset in ("app.js", "controls.js"):
+                st_js, body = _http_request(f"{base_url}/ui/{asset}")
+                self.assertEqual(st_js, 200)
+                self.assertIn("studioControls", body)
 
             st_status, status_body = _http_request(f"{base_url}/api/status")
             self.assertEqual(st_status, 200)
@@ -463,8 +467,13 @@ class TestServerAndUI(unittest.TestCase):
         )
         self.assertNotIn("fonts.googleapis.com", html)
         self.assertNotIn("cdn.tailwindcss.com", html)
+        self.assertNotIn('class="composer"', html)
+        self.assertGreaterEqual(html.count('"/ui/assets/icon.png"'), 3)
 
         for element_id in (
+            "titlebar",
+            "scanSetup",
+            "resultsPanel",
             "filterExitCountry",
             "filterThreshold",
             "filterPingPorts",

@@ -37,6 +37,7 @@ jobs:
           PY
           python -m unittest discover -s tests -v
           node --check ui/app.js
+          node --check ui/controls.js
           bash -n scripts/sign-test.sh
           bash -n scripts/verify-test-signature.sh
 
@@ -272,7 +273,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           POLICY: ${{ vars.SIGNPATH_POLICY_SLUG || 'test-signing' }}
         run: |
-          if [[ "$GITHUB_REF_NAME" == v1.1.1 ]]; then
+          if [[ "$GITHUB_REF_NAME" == v1.2.0 ]]; then
+            cat > notes.md <<'NOTES'
+          ## What's new in 1.2.0
+          - Review your route, server types, required features, load limit and reachability settings before scanning.
+          - Search and sort above the results. See the number of countries and best latency for the visible servers, then generate configs from the selection bar.
+          - Start maximized with a themed title bar and the same shield icon in the app and Windows executable.
+          - Use the new animated menus with a mouse or keyboard. Reduced-motion settings are respected.
+
+          [Scan settings](https://github.com/PouyaRN/protonwg-studio/blob/v1.2.0/docs/screenshots/scan-settings.png) · [Results](https://github.com/PouyaRN/protonwg-studio/blob/v1.2.0/docs/screenshots/dashboard.png)
+
+          NOTES
+          elif [[ "$GITHUB_REF_NAME" == v1.1.1 ]]; then
             cat > notes.md <<'NOTES'
           ## What's fixed in 1.1.1
           - Validate saved queues and available ports before requesting certificates. Invalid queues stay on disk.

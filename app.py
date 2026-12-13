@@ -13,7 +13,83 @@ import webbrowser
 
 import uvicorn
 
-from server import app as fastapi_app
+from server import UI_DIR, app as fastapi_app
+
+
+def _desktop_window(webview, url: str):
+    """Attach the local title bar to this window only."""
+    from webview.window import FixPoint
+
+    window = webview.create_window(
+        title="ProtonWG Studio",
+        url=url,
+        width=1120,
+        height=720,
+        min_size=(360, 520),
+        background_color="#111318",
+        maximized=True,
+        frameless=True,
+        easy_drag=False,
+    )
+    maximized = True
+
+    def set_maximized(value: bool) -> None:
+        nonlocal maximized
+        maximized = value
+        if window.events.loaded.is_set():
+            window.run_js(f"window.studioMaximized?.({str(value).lower()})")
+
+    def window_action(action: str) -> bool:
+        if str(window.get_current_url()).rstrip("/") != url:
+            return False
+        if action == "close":
+            window.destroy()
+        elif action == "minimize":
+            window.minimize()
+        elif action == "toggle":
+            if maximized:
+                window.restore()
+            else:
+                window.maximize()
+        return maximized
+
+    def resize_window(width: int, height: int, edge: str) -> None:
+        if maximized or str(window.get_current_url()).rstrip("/") != url:
+            return
+        if edge not in ("n", "ne", "e", "se", "s", "sw", "w", "nw"):
+            return
+        fixed = (FixPoint.EAST if "w" in edge else FixPoint.WEST) | (
+            FixPoint.SOUTH if "n" in edge else FixPoint.NORTH
+        )
+        window.resize(max(360, min(16384, int(width))), max(520, min(16384, int(height))), fixed)
+
+    window.expose(window_action, resize_window)
+    window.events.maximized += lambda: set_maximized(True)
+    window.events.restored += lambda: set_maximized(False)
+
+    if sys.platform == "win32":
+        def fit_work_area() -> None:
+            # WinForms expects maximized bounds relative to the current monitor.
+            from System.Drawing import Rectangle
+            from System.Windows.Forms import FormWindowState, Screen
+
+            def update_bounds(form, _event) -> None:
+                if form.WindowState == FormWindowState.Minimized:
+                    return
+                screen = Screen.FromControl(form)
+                area = screen.WorkingArea
+                bounds = Rectangle(
+                    area.X - screen.Bounds.X, area.Y - screen.Bounds.Y, area.Width, area.Height
+                )
+                if form.MaximizedBounds != bounds:
+                    form.MaximizedBounds = bounds
+
+            update_bounds(window.native, None)
+            window.native.Move += update_bounds
+
+        window.events.before_show += fit_work_area
+
+    return window
 
 
 def _find_free_port() -> int:
@@ -65,7 +141,10 @@ def main() -> int:
 
     if args.check:
         try:
-            for endpoint in ("/api/status", "/", "/ui/assets/styles.css"):
+            for endpoint in (
+                "/api/status", "/", "/ui/assets/styles.css", "/ui/assets/icon.png",
+                "/ui/controls.js", "/ui/app.js",
+            ):
                 with urllib.request.urlopen(f"{url}{endpoint}", timeout=3.0) as resp:
                     if resp.status != 200:
                         raise RuntimeError(f"Unexpected status {resp.status} for {endpoint}")
@@ -87,14 +166,9 @@ def main() -> int:
     try:
         import webview
 
-        webview.create_window(
-            title="ProtonWG Studio",
-            url=url,
-            width=1440,
-            height=900,
-            min_size=(360, 520),
-        )
-        webview.start()
+        _desktop_window(webview, url)
+        icon = "icon.ico" if sys.platform == "win32" else "icon.png"
+        webview.start(icon=str(UI_DIR / "assets" / icon))
     except Exception as exc:
         print(f"pywebview unavailable ({exc}); opening in browser at {url}")
         webbrowser.open(url)

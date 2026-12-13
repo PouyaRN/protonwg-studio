@@ -160,7 +160,7 @@ class Preferences(BaseModel):
 class ResumePayload(BaseModel):
     outputDir: Optional[str] = None
     useCurrentOptions: bool = False
-    wgOptions: Optional[dict[str, Any]] = None
+    wgOptions: Optional[ConfigOptions] = None
 
 
 @app.get("/api/status")
@@ -292,7 +292,8 @@ async def api_generate_job(outputDir: Optional[str] = Query(default=None)) -> di
 @app.post("/api/generate/resume")
 async def api_generate_resume(payload: ResumePayload) -> dict[str, Any]:
     try:
-        opts = payload.wgOptions if payload.useCurrentOptions else None
+        opts = (payload.wgOptions.model_dump(exclude_unset=True, exclude={"outputDir"})
+                if payload.useCurrentOptions and payload.wgOptions else None)
         return service.start_resume(payload.outputDir, opts)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

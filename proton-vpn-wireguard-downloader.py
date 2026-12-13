@@ -1194,6 +1194,12 @@ AllowedIPs = 0.0.0.0/0
                 continue
             if ((server.name, server.entryIp, server.publicKey) not in live):
                 raise ValueError(f"{server.name} is unavailable for this account. Queue unchanged. Check your plan or retry later.")
+            if not server.deviceName:
+                server.deviceName = makeDeviceName(server.name, args.prefix, server.tier == 0)
+            if not server.endpointPorts:
+                server.endpointPorts = [args.port]
+            if not set(server.endpointPorts).issubset(self.allowedUdpPorts):
+                raise ValueError(f"Saved ports for {server.name} are no longer available. Queue unchanged.")
             servers.append(server)
         return servers
 
@@ -1599,17 +1605,19 @@ AllowedIPs = 0.0.0.0/0
                 args.server_types = [name.strip().lower() for group in args.server_types for name in group.split(",")]
                 if not set(args.server_types).issubset(SERVER_TYPES):
                     parser.error("Choose server types from " + ", ".join(SERVER_TYPES))
-                if args.renew_days < 0 or args.expirehours <= 0:
-                    parser.error("Use non-negative renewal days and a positive expiry.")
+                if args.renew_days < 0 or not 1 <= args.expirehours <= 87600:
+                    parser.error("Use non-negative renewal days and an expiry between 1 and 87600 hours.")
                 getTcpPorts(args.pingport)  # 'auto' is resolved later, once Proton's port list is known
                 if (args.endpointports.strip().lower() != "auto"):
                     parseEndpointPorts(args.endpointports)
             except ValueError as e:
                 parser.error(str(e))
-            if (args.pingtimeout <= 0):
-                parser.error("--pingtimeout must be greater than 0")
-            if (args.cooldown < 0):
-                parser.error("--cooldown cannot be negative")
+            if not math.isfinite(args.pingtimeout) or args.pingtimeout <= 0:
+                parser.error("--pingtimeout must be a finite positive number")
+            if not math.isfinite(args.cooldown * 60) or args.cooldown < 0:
+                parser.error("--cooldown must be a finite non-negative number")
+            if args.revokecooldown is not None and (not math.isfinite(args.revokecooldown) or args.revokecooldown < 0):
+                parser.error("--revokecooldown must be a finite non-negative number")
 
             if (args.lowping or args.bestscore or args.reping):
                 args.ping = True

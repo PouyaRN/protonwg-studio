@@ -124,7 +124,16 @@ jobs:
 
       - name: Smoke-test Windows executable
         if: matrix.platform == 'windows'
-        run: .\dist\ProtonWG-Studio.exe --check
+        shell: pwsh
+        run: |
+          $exe = Get-Item -LiteralPath '.\dist\ProtonWG-Studio.exe'
+          $version = python -c "from core import __version__; print(__version__)"
+          $info = $exe.VersionInfo
+          if ($info.ProductName -ne 'ProtonWG Studio' -or $info.ProductVersion -ne $version -or $info.FileVersion -ne $version) {
+            throw 'Windows product name or version does not match the source.'
+          }
+          & $exe.FullName --check | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "Self-check failed ($LASTEXITCODE)." }
 
       - name: Smoke-test macOS bundle
         if: matrix.platform == 'macos'
@@ -263,13 +272,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           POLICY: ${{ vars.SIGNPATH_POLICY_SLUG || 'test-signing' }}
         run: |
-          if [[ "$GITHUB_REF_NAME" == v1.1.0 ]]; then
+          if [[ "$GITHUB_REF_NAME" == v1.1.1 ]]; then
             cat > notes.md <<'NOTES'
-          ## What's new in 1.1.0
-          - Narrow-window layout with a slide-out menu, filter sheet and quick actions.
-          - Choose the top results, combine server types and save settings on this device.
-          - Inspect expiry dates, skip covered peers and protect unfinished queues.
-          - CLI country and type filters, expiry-aware renewal and safer debug logs.
+          ## What's fixed in 1.1.1
+          - Validate saved queues and available ports before requesting certificates. Invalid queues stay on disk.
+          - Restore the correct server order when switching back to Best score.
+          - Disable conflicting actions while revoking certificates.
+          - Include the product name and version in Windows file properties.
 
           NOTES
           fi

@@ -803,6 +803,8 @@ class ProtonWGService:
         selected = [replace(self._servers_by_id[sid]) for sid in dict.fromkeys(server_ids)]
         validate_stem(wg_options.get("prefix", ""))
         parse_cooldown_seconds(wg_options.get("cooldown"))
+        if wg_options.get("defaultPort") is not None and wg_options["defaultPort"] not in self.allowed_udp_ports:
+            raise ValueError("Choose a WireGuard port available for this account.")
 
         out_dir = str(wg_options.get("outputDir") or self.output_dir).strip() or "./configs"
         if job_path(out_dir).exists() and load_job(out_dir) is None:
@@ -850,9 +852,10 @@ class ProtonWGService:
         if self.scan_state["scanning"]:
             raise ValueError("Wait for the scan to finish before resuming.")
         out_dir = str(output_dir or self.output_dir).strip() or "./configs"
-        self.output_dir = out_dir
         job = load_job(Path(out_dir))
         if job is None:
+            if job_path(out_dir).exists():
+                raise ValueError("Cannot read the saved queue. Check the file before resuming.")
             raise ValueError("No unfinished job found in the output folder.")
 
         done_ids = set(job["done"])
@@ -867,9 +870,12 @@ class ProtonWGService:
             raise ValueError("All servers in this job are already completed.")
 
         servers = [server_from_job_dict(item, ServerRecord) for item in remaining_items]
-        wg_options = options_from_job_dict(job.get("options", {}), override_options)
+        wg_options = options_from_job_dict(job.get("options", {}))
+        if override_options:
+            wg_options.update(override_options)
         validate_stem(wg_options["prefix"])
         wg_options["outputDir"] = out_dir
+        self.output_dir = out_dir
         already_done = len(job["pending"]) - len(servers)
 
         self.gen_state = {
@@ -924,6 +930,11 @@ class ProtonWGService:
                     if (srv.name, srv.entry_ip, srv.public_key) not in live:
                         raise ValueError(f"{srv.name} is unavailable on this account. Queue unchanged. "
                                          "Check your plan or try again later.")
+                    if srv.port_source != "default" and not set(srv.endpoint_ports).issubset(self.allowed_udp_ports):
+                        raise ValueError(f"Saved ports for {srv.name} are no longer available. Queue unchanged.")
+
+                if wg_options.get("defaultPort") is not None and wg_options["defaultPort"] not in self.allowed_udp_ports:
+                    raise ValueError("The saved default port is no longer available. Queue unchanged.")
 
             base_cooldown = parse_cooldown_seconds(wg_options.get("cooldown", "auto"))
             cooldown = AdaptiveCooldown(base_cooldown)

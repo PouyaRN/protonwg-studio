@@ -3,6 +3,7 @@ const assert = require("node:assert/strict");
 const path = require("node:path");
 const fs = require("node:fs");
 const engine = require("playwright-core")[process.env.PW_BROWSER || "chromium"];
+const version = fs.readFileSync(path.join(__dirname, "../core/__init__.py"), "utf8").match(/__version__ = "([^"]+)"/)[1];
 
 const servers = ["FI#70","CH#12","DE#438","NL#350","SE#376","NL-FREE#55","GB#210","US-NY#114","JP-FREE#18"].map((name,i) => ({
   id: "server-" + i, name, tier: name.includes("FREE") ? 0 : 2,
@@ -23,6 +24,8 @@ async function check(browser) {
   let authenticated = false;
   let prefs = null;
   let options = null;
+  let finishRevoke;
+  const revocation = new Promise(resolve => { finishRevoke = resolve; });
   page.on("pageerror", e => errors.push(e.message));
   page.on("console", msg => { if (msg.type() === "error") errors.push(msg.text()); });
   await page.route("**/*", async route => {
@@ -38,7 +41,7 @@ async function check(browser) {
     let json;
     switch(file) {
       case "/api/status": json = {authenticated, plan:"VPN Plus",username:authenticated ? "demo@example.com" : "",
-        version:"1.1.0",allowedUdpPorts:[443,51820],countries,exitCountries:countries,keyringSecure:true,keyringBackend:"OS Keyring"}; break;
+        version,allowedUdpPorts:[443,51820],countries,exitCountries:countries,keyringSecure:true,keyringBackend:"OS Keyring"}; break;
       case "/api/preferences":
         if (req.method() === "PUT") prefs = req.postDataJSON();
         if (req.method() === "DELETE") prefs = null;
@@ -48,7 +51,7 @@ async function check(browser) {
       case "/api/auth/logout": authenticated = false; json = {authenticated}; break;
       case "/api/generate/job": json = {job:null}; break;
       case "/api/servers/scan": json = {scanning:true}; break;
-      case "/api/servers/state": json = {scanning:false,phase:"done",servers,countries,exitCountries:countries,
+      case "/api/servers/state": json = {scanning:false,phase:"done",servers:[...servers].reverse(),countries,exitCountries:countries,
         reachableCount:servers.length,unreachableCount:2}; break;
       case "/api/generate/start": options = req.postDataJSON(); json = {generating:true}; break;
       case "/api/generate/state": json = {generating:false,done:3,total:3,createdFiles:[filename],logs:["<img>"]}; break;
@@ -56,6 +59,7 @@ async function check(browser) {
         expiryState:"expiring",score:22,portSource:"WireGuard handshake answered"}]}; break;
       case "/api/configs/"+filename: json = {content:"[Interface]\n<test>",qrSvg:'<svg xmlns="http://www.w3.org/2000/svg" width="300" height="300"></svg>'}; break;
       case "/api/certificates": json = {certificates:[{serialNumber:"123457891098765432",deviceName:"demo",expiresAt:"2026-12-10",expiryState:"expired"}]}; break;
+      case "/api/certificates/revoke-all": await revocation; json = {revoked:1}; break;
       default: errors.push("Unexpected request " + file); return route.abort();
     }
     return route.fulfill({contentType:"application/json",body:JSON.stringify(json)});
@@ -74,7 +78,7 @@ async function check(browser) {
     assert.deepEqual(overflow,[],name+" overflow: "+JSON.stringify(overflow));
   };
   await page.goto("http://127.0.0.1:8888/");
-  await page.getByText("v1.1.0").waitFor();
+  await page.getByText("v" + version).waitFor();
   await capture("welcome");
   await click("emptyAction");
   await page.fill("#loginUsername","demo@example.com");
@@ -84,6 +88,11 @@ async function check(browser) {
   await page.click("#twofaForm button");
   await click("headerScanBtn");
   await page.locator("#serverTableBody tr").first().waitFor();
+  const firstResult = page.locator("#serverTableBody .route").first();
+  await page.selectOption("#filterSort", "lowload");
+  assert.equal(await firstResult.textContent(), "CH#12");
+  await page.selectOption("#filterSort", "bestscore");
+  assert.equal(await firstResult.textContent(), "FI#70");
   await click("openFilters");
   await page.fill("#topCount","3");
   await click("applyFilters");
@@ -114,7 +123,7 @@ async function check(browser) {
   await click("closeOptions");
   await click("generateBtn");
   await page.locator("#viewGenerated").waitFor();
-  assert.equal(options.serverIds.length,3);
+  assert.deepEqual(options.serverIds,["server-0","server-1","server-2"]);
   assert.equal(await page.locator("#genLogTail img").count(),0);
   await click("viewGenerated");
   await page.getByText(filename,{exact:true}).first().waitFor();
@@ -126,6 +135,15 @@ async function check(browser) {
   await nav("certs");
   await page.locator("#certsTableBody .expired").waitFor();
   await capture("certs");
+  page.once("dialog", dialog => dialog.accept());
+  await click("revokeAllCertsBtn");
+  await page.waitForFunction(() => document.getElementById("logoutBtn").disabled);
+  for (const selector of ["#revokeAllCertsBtn","#certsTableBody button","#generateBtn","#resumeJobBtn"]) {
+    assert(await page.locator(selector).isDisabled(), selector + " should be disabled during revocation");
+  }
+  finishRevoke();
+  await page.waitForFunction(() => !document.getElementById("revokeAllCertsBtn").disabled);
+  await click("dismissToast");
   await click("menuBtn");
   await click("themeToggleBtn");
   await capture("navigation");

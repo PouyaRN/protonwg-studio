@@ -7,6 +7,36 @@ import subprocess
 import sys
 from pathlib import Path
 
+from core import __version__
+
+
+def _windows_version_file(root: Path) -> Path:
+    """Embed the same product identity in the unsigned and signed binaries."""
+    from PyInstaller.utils.win32 import versioninfo as vi
+
+    version = (*map(int, __version__.split(".")), 0)
+    fields = {
+        "ProductName": "ProtonWG Studio",
+        "ProductVersion": __version__,
+        "FileDescription": "ProtonWG Studio",
+        "FileVersion": __version__,
+        "InternalName": "ProtonWG-Studio",
+        "OriginalFilename": "ProtonWG-Studio.exe",
+    }
+    info = vi.VSVersionInfo(
+        ffi=vi.FixedFileInfo(filevers=version, prodvers=version, fileType=1),
+        kids=[
+            vi.StringFileInfo([vi.StringTable("040904B0", [
+                vi.StringStruct(key, value) for key, value in fields.items()
+            ])]),
+            vi.VarFileInfo([vi.VarStruct("Translation", [1033, 1200])]),
+        ],
+    )
+    path = root / "build" / "windows-version.txt"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(str(info), encoding="utf-8")
+    return path
+
 
 def _collect_proton_modules(root: Path) -> list[str]:
     """Enumerate local proton package modules without importing _ctsrp."""
@@ -63,6 +93,7 @@ def main() -> int:
         cmd.extend(["--exclude-module", "proton.session.srp._ctsrp"])
 
     if sys.platform.startswith("win"):
+        cmd.extend(["--version-file", str(_windows_version_file(root))])
         icon_path = root / "ui" / "assets" / "icon.ico"
     elif sys.platform == "darwin":
         icon_path = root / "ui" / "assets" / "icon.icns"

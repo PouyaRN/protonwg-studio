@@ -6,7 +6,9 @@ Generate WireGuard configurations for your Proton VPN account on Windows, macOS 
 
 ![Server scanner in dark mode with sample data](docs/screenshots/dashboard.png)
 
-## What's new in 1.1.0
+## What's new in 1.1
+
+Version 1.1.1 checks saved queues before requesting certificates, restores the correct order when switching to **Best score**, and disables conflicting actions during revocation. Windows file properties now include the product name and version.
 
 - Search results and start scans from the bottom action bar. In a narrow window, use the menu for navigation and the sliders button for WireGuard settings.
 - Combine **Server types** to match any selected type. **Required features** must all be present. Normal servers exclude Secure Core and Tor. Entry and exit countries are separate filters.

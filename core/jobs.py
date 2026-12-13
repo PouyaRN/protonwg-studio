@@ -7,10 +7,96 @@ import os
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Annotated, Any, Literal, Optional
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from .configs import validate_stem
+from .ratelimit import parse_cooldown_seconds
 
 JOB_FILE_NAME = ".proton-job.json"
 JOB_VERSION = 1
+
+_Port = Annotated[int, Field(ge=1, le=65535)]
+_Measurement = Annotated[float, Field(ge=0, allow_inf_nan=False)]
+
+
+class _SavedServer(BaseModel):
+    """Both clients consume these values directly when resuming a queue."""
+
+    model_config = ConfigDict(strict=True)
+
+    name: str
+    entryIp: str
+    publicKey: str
+    deviceName: str | None = None
+    tier: int | None = None
+    load: int | None = None
+    score: int | None = None
+    portsTested: int | None = None
+    ping: _Measurement | None = None
+    icmpRtt: _Measurement | None = None
+    icmpOk: bool | None = None
+    openPorts: dict[str, _Measurement] | None = None
+    udpPorts: dict[str, _Measurement] | None = None
+    endpointPorts: list[_Port] | None = None
+    portSource: Literal["default", "tcp", "udp", "explicit"] | None = None
+    features: list[str] | None = None
+
+    @field_validator("name", "entryIp", "publicKey")
+    @classmethod
+    def check_identity(cls, value: str) -> str:
+        if not value.strip() or not value.isprintable() or "|" in value:
+            raise ValueError("Invalid saved server identity.")
+        return value
+
+    @field_validator("deviceName")
+    @classmethod
+    def check_name(cls, value):
+        return validate_stem(value) if value else value
+
+    @field_validator("openPorts", "udpPorts")
+    @classmethod
+    def check_ports(cls, mapping):
+        if mapping and any(not port.isascii() or not port.isdecimal() or not 1 <= int(port) <= 65535
+                           for port in mapping):
+            raise ValueError("Invalid saved port.")
+        return mapping
+
+
+class _SavedQueue(BaseModel):
+    model_config = ConfigDict(strict=True)
+
+    version: int
+    pending: list[_SavedServer]
+    done: list[str]
+    options: dict[str, Any] = Field(default_factory=dict)
+    lastRequestAt: _Measurement | None = None
+    cooldownSeconds: _Measurement | None = None
+    created: str | None = None
+    updated: str | None = None
+    serversMode: str | None = None
+
+    @field_validator("options")
+    @classmethod
+    def check_options(cls, options):
+        # Older CLI queues store integer options as decimal strings.
+        for key, minimum, maximum in (("defaultPort", 1, 65535), ("netshieldlevel", 0, 2),
+                                      ("expirehours", 1, 87600)):
+            value = options.get(key)
+            if value is None or value == "None":
+                continue
+            if not str(value).isascii() or not str(value).isdecimal() or not minimum <= int(value) <= maximum:
+                raise ValueError(f"Invalid saved {key}.")
+        timeout = options.get("pingTimeout")
+        if timeout is not None and (isinstance(timeout, bool) or not 0.5 <= float(timeout) <= 15):
+            raise ValueError("Invalid saved timeout.")
+        prefix = options.get("prefix")
+        if prefix is not None and (not isinstance(prefix, str) or len(prefix) > 20):
+            raise ValueError("Invalid saved prefix.")
+        parse_cooldown_seconds(options.get("cooldown"))
+        return options
+
 
 JOB_SERVER_FIELDS = (
     "name",
@@ -249,19 +335,10 @@ def load_job(output_dir: str | Path) -> Optional[dict[str, Any]]:
         return None
     try:
         job = json.loads(path.read_text(encoding="utf-8"))
-        if (
-            not isinstance(job, dict)
-            or job.get("version") != JOB_VERSION
-            or not isinstance(job.get("pending"), list)
-            or not isinstance(job.get("done"), list)
-            or not isinstance(job.get("options", {}), dict)
-            or not all(isinstance(key, str) for key in job["done"])
-            or not all(isinstance(item, dict) and all(isinstance(item.get(k), str)
-                       for k in ("entryIp", "name", "publicKey")) for item in job["pending"])
-        ):
+        if _SavedQueue.model_validate(job).version != JOB_VERSION:
             return None
         return job
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError, OverflowError, RecursionError):
         return None
 
 
@@ -275,7 +352,7 @@ def clear_job(output_dir: str | Path) -> bool:
 
 
 def summarize_job(output_dir: str | Path) -> Optional[dict[str, Any]]:
-    """Return a UI-friendly summary of an unfinished job, clearing completed jobs."""
+    """Report unfinished work without modifying the queue during a status read."""
     job = load_job(output_dir)
     if job is None:
         return None
@@ -288,7 +365,6 @@ def summarize_job(output_dir: str | Path) -> Optional[dict[str, Any]]:
         not in done_ids
     ]
     if not remaining:
-        clear_job(output_dir)
         return None
 
     total = len(job["pending"])

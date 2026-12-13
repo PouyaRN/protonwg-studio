@@ -21,13 +21,13 @@ from pydantic import ValidationError
 
 from core import __version__
 from core.configs import expiry_comment, expiry_state, expiry_timestamp
-from core.jobs import load_job, new_job, save_job
+from core.jobs import job_id, job_path, load_job, new_job, save_job
 from core.ratelimit import AdaptiveCooldown, parse_cooldown_seconds
 from core.selection import FEATURES, country_codes, matches_types
 from core.service import ProtonWGService
 from proton.session.exceptions import ProtonAPIError
 from proton.vpn.session.servers.types import LogicalServer
-from server import ConfigOptions, Preferences, ScanPayload, app, save_preferences
+from server import ConfigOptions, Preferences, ResumePayload, ScanPayload, app, save_preferences
 from test_upgrades import ROOT, _running_test_server
 
 spec = importlib.util.spec_from_file_location("cli", ROOT / "proton-vpn-wireguard-downloader.py")
@@ -78,6 +78,16 @@ class InputTests(unittest.TestCase):
         self.assertEqual(expiry_timestamp(expiry_comment(1893456000)), 1893456000)
         self.assertIsNone(expiry_timestamp("# Expires = not-a-date"))
         self.assertEqual(expiry_comment(None), "")
+
+    def test_cli_rejects_invalid_delays_before_sign_in(self):
+        tool = cli.ProtonVpnConfigDownloader()
+        for flag, value in (("--cooldown", "inf"), ("--pingtimeout", "nan"), ("--revokecooldown", "-2")):
+            with (self.subTest(flag=flag), patch.object(sys, "argv", ["cli", flag, value]),
+                  patch.object(sys, "stderr", io.StringIO()), patch.object(tool, "login") as login,
+                  self.assertRaises(SystemExit) as error):
+                tool.main()
+            self.assertEqual(error.exception.code, 2)
+            login.assert_not_called()
 
     def test_preferences_whitelist_and_roundtrip(self):
         data = Preferences.model_validate({
@@ -244,6 +254,133 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
         delay.raise_to(job["cooldownSeconds"])
         self.assertEqual(delay.next_wait_seconds,650)
         self.assertEqual(job["done"],[])
+
+    async def test_malformed_queue_rejected_by_both_clients_before_registration(self):
+        tool = cli.ProtonVpnConfigDownloader()
+        args = SimpleNamespace(dir=str(self.out))
+        job = new_job(self.out, self.rows, self.opts)
+        for key, bad in (
+            ("deviceName", "../other"), ("deviceName", "bad\nname"),
+            ("endpointPorts", ["443\nextra"]), ("endpointPorts", [0]),
+            ("endpointPorts", [True]), ("openPorts", {"65536": 1}),
+            ("udpPorts", {"443": float("nan")}), ("score", "22\ntext"),
+            ("ping", float("inf")), ("tier", []), ("publicKey", ""),
+        ):
+            with self.subTest(field=key, bad=bad):
+                invalid = dict(job, pending=[job["pending"][0], {**job["pending"][1], key:bad}])
+                path = save_job(self.out, invalid)
+                before = path.read_bytes()
+                with self.assertRaisesRegex(ValueError, "Cannot read"):
+                    tool.loadJob(args)
+                with self.assertRaisesRegex(ValueError, "Cannot read"):
+                    self.svc.start_resume()
+                self.assertIsNone(self.svc.get_status()["pendingJob"])
+                self.assertEqual(path.read_bytes(), before)
+        self.svc.session.async_api_request.assert_not_called()
+
+    async def test_bad_saved_options_and_timing_do_not_break_status(self):
+        job = new_job(self.out, self.rows, self.opts)
+        for bad in ({"lastRequestAt": []}, {"cooldownSeconds": float("inf")},
+                    {"options": {"defaultPort": -1}}, {"options": {"cooldown": "NaN"}},
+                    {"options": {"pingTimeout": "inf"}}, {"options": {"expirehours": "X"}}):
+            save_job(self.out, {**job, **bad})
+            self.assertIsNone(self.svc.get_status()["pendingJob"])
+            with self.assertRaisesRegex(ValueError, "Cannot read"):
+                self.svc.start_generate([self.rows[0].id], self.opts)
+        with self.assertRaises(ValidationError):
+            ResumePayload(useCurrentOptions=True, wgOptions={"defaultPort": 99999})
+
+    async def test_inaccessible_server_preserves_entire_queue(self):
+        job = new_job(self.out, self.rows, self.opts)
+        before = job_path(self.out).read_bytes()
+        self.svc.session.server_list.logicals = [logical(2)]
+        self.svc.session.client_config = SimpleNamespace(wireguard_ports=SimpleNamespace(udp=[51820]))
+        tool = cli.ProtonVpnConfigDownloader()
+        tool.freeOnly = True
+        with self.assertRaisesRegex(ValueError, "Queue unchanged"):
+            tool.serversFromJob(self.svc.session, job, SimpleNamespace(port=51820))
+        with patch.object(self.svc, "_get_key_pair") as keys:
+            self.svc.start_resume()
+            await self.svc._gen_task
+            keys.assert_not_called()
+        self.assertIn("Queue unchanged", self.svc.gen_state["error"])
+        self.assertEqual(self.svc.get_pending_job()["remainingCount"], 2)
+        self.assertEqual(job_path(self.out).read_bytes(), before)
+
+    async def test_legacy_resume_and_read_only_summary(self):
+        job = new_job(self.out, self.rows[:1], self.opts)
+        item = job["pending"][0]
+        item.pop("deviceName")
+        item["endpointPorts"] = None
+        save_job(self.out, job)
+        tool = cli.ProtonVpnConfigDownloader()
+        tool.freeOnly = True
+        self.svc.session.client_config = SimpleNamespace(wireguard_ports=SimpleNamespace(udp=[51820]))
+        servers = tool.serversFromJob(self.svc.session, load_job(self.out), SimpleNamespace(prefix="",port=51820))
+        self.assertEqual(servers[0].deviceName, "NL-2-FREE")
+        self.assertEqual(servers[0].endpointPorts, [51820])
+        job["done"] = [job_id(item["name"], item["entryIp"], item["publicKey"])]
+        path = save_job(self.out, job)
+        self.assertIsNone(self.svc.get_pending_job())
+        self.assertTrue(path.is_file())
+
+    async def test_resume_rechecks_ports_and_honors_explicit_overrides(self):
+        self.svc.allowed_udp_ports = [443, 51820]
+        with self.assertRaisesRegex(ValueError, "port"):
+            self.svc.start_generate([self.rows[0].id], dict(self.opts, defaultPort=7))
+        self.assertFalse(job_path(self.out).exists())
+        job = new_job(self.out, self.rows[:1], dict(self.opts, defaultPort=51820))
+        self.svc.allowed_udp_ports = [443]
+        with (patch.object(self.svc, "_get_key_pair", return_value=("public", "private")) as keys,
+              patch.object(self.svc, "_register_certificate", return_value="S1")):
+            self.svc.start_resume()
+            await self.svc._gen_task
+            self.assertIn("Queue unchanged", self.svc.gen_state["error"])
+            keys.assert_not_called()
+            self.assertEqual(load_job(self.out), job)
+            self.svc.start_resume(override_options={"defaultPort":443})
+            await self.svc._gen_task
+        self.assertIsNone(self.svc.gen_state["error"])
+        config = self.out / self.svc.gen_state["createdFiles"][0]
+        self.assertIn("Endpoint = " + self.rows[0].entry_ip + ":443", config.read_text())
+
+    async def test_revoke_blocks_account_and_generation_until_cancelled(self):
+        waiting = asyncio.Event()
+        async def delayed_list():
+            waiting.set()
+            await asyncio.Event().wait()
+
+        with patch.object(self.svc, "list_certificates", side_effect=delayed_list):
+            task = asyncio.create_task(self.svc.revoke_all_certificates())
+            await asyncio.wait_for(waiting.wait(), timeout=2)
+            try:
+                self.assertTrue(self.svc.get_status()["revoking"])
+                with self.assertRaisesRegex(ValueError, "revocation"):
+                    await self.svc.logout()
+                with self.assertRaisesRegex(ValueError, "revocation"):
+                    self.svc.start_generate([self.rows[0].id], self.opts)
+                with self.assertRaisesRegex(ValueError, "revocation"):
+                    await self.svc.revoke_certificate("S1")
+            finally:
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+        self.assertFalse(self.svc.get_status()["revoking"])
+        self.svc.session.async_api_request.assert_not_called()
+
+    async def test_revocation_stops_if_session_changes_between_requests(self):
+        async def change_session(_):
+            self.svc.session = SimpleNamespace(authenticated=True, async_api_request=AsyncMock())
+        initial = self.svc.session
+        initial.async_api_request.return_value = {"Count":1}
+        certs = [{"serialNumber":"first"}, {"serialNumber":"second"}]
+        with (patch.object(self.svc, "list_certificates", return_value=certs),
+              patch("core.service.asyncio.sleep", side_effect=change_session),
+              self.assertRaisesRegex(ValueError, "account changed")):
+            await self.svc.revoke_all_certificates()
+        initial.async_api_request.assert_awaited_once()
+        self.svc.session.async_api_request.assert_not_called()
+        self.assertFalse(self.svc.get_status()["revoking"])
 
     async def test_logout_invalidates_scan(self):
         await self.svc.logout()

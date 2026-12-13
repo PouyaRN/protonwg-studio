@@ -8,6 +8,7 @@ const smallScreen = matchMedia("(max-width: 1149px)");
 const state = {
   tab: "scanner", theme: localStorage.getItem("pwg_theme") || "dark",
   authenticated: false, scanning: false, generating: false, scanned: false,
+  revoking: false, remoteRevoking: false,
   selectedIds: new Set(), servers: [], hint: "", proxy: "", netshield: 2,
   pendingJob: null, scanTimer: null, genTimer: null,
 };
@@ -132,7 +133,7 @@ function setCountries(data) {
 
 function updateActions() {
   const count = state.selectedIds.size;
-  const busy = state.scanning || state.generating;
+  const busy = state.scanning || state.generating || state.revoking || state.remoteRevoking;
   $("headerScanBtn").disabled = busy;
   $("scanLabel").textContent = state.scanning ? "Scanning" : state.scanned ? "Rescan" : "Scan";
   $("generateBtn").disabled = !count || busy || !state.authenticated;
@@ -142,7 +143,9 @@ function updateActions() {
   $("logoutBtn").disabled = busy;
   $("resumeJobBtn").disabled = busy;
   $("discardJobBtn").disabled = busy;
-  $("revokeAllCertsBtn").disabled = !state.authenticated || state.generating;
+  const revokeButtons = all("#certsTableBody button");
+  $("revokeAllCertsBtn").disabled = busy || !state.authenticated || !revokeButtons.length;
+  for (const button of revokeButtons) button.disabled = busy || !state.authenticated;
   $("emptyAction").disabled = busy;
   document.body.classList.toggle("scanning", state.scanning);
   const rows = state.visible || [];
@@ -169,6 +172,7 @@ async function refreshPendingJob() {
 async function refreshStatus() {
   const st = await api("status");
   state.authenticated = st.authenticated;
+  state.remoteRevoking = !!st.revoking && !state.revoking;
   state.proxy = st.proxy || "";
   $("sidebarAuthText").textContent = st.authenticated ? st.username : "Sign in";
   $("sidebarPlan").textContent = st.authenticated ? st.plan : "Proton VPN";
@@ -191,7 +195,7 @@ async function refreshStatus() {
     state.initialized = true;
   }
   if (st.restoreError || st.restoreWarning) showToast(st.restoreError || st.restoreWarning);
-  if (st.restoringSession) {
+  if (st.restoringSession || state.remoteRevoking) {
     clearTimeout(state.refreshTimer);
     state.refreshTimer = setTimeout(() => run(null, refreshStatus), 1000);
   }
@@ -322,8 +326,10 @@ function filteredServers() {
     if (!opts.features.every(f => features.has(f))) return false;
     return !q || [s.name,s.deviceName,s.entryIp,s.entryCountry,s.exitCountry].join(" ").toLowerCase().includes(q);
   });
-  if (opts.sortBy === "lowload") rows.sort((a,b) => a.load - b.load);
-  if (opts.sortBy === "lowping") rows.sort((a,b) => (a.ping ?? Infinity) - (b.ping ?? Infinity));
+  const byPing = (a,b) => (a.ping ?? Infinity) - (b.ping ?? Infinity);
+  if (opts.sortBy === "lowload") rows.sort((a,b) => a.load - b.load || byPing(a,b));
+  if (opts.sortBy === "lowping") rows.sort(byPing);
+  if (opts.sortBy === "bestscore") rows.sort((a,b) => (b.score ?? -1) - (a.score ?? -1) || byPing(a,b));
   return rows;
 }
 
@@ -452,9 +458,10 @@ async function pollScan() {
 
 async function startGeneration(resume = false) {
   if (!state.authenticated) return switchTab("account");
-  if (state.generating || state.scanning) return;
+  if (state.generating || state.scanning || state.revoking || state.remoteRevoking) return;
   const ids = state.visible.filter(s => state.selectedIds.has(s.id)).map(s => s.id);
-  const hidden = [...state.selectedIds].filter(id => !ids.includes(id));
+  const visibleIds = new Set(ids);
+  const hidden = [...state.selectedIds].filter(id => !visibleIds.has(id));
   if (!resume && hidden.length && !confirm(`Include ${hidden.length} selected servers hidden by the current filters?`)) return;
   state.generating = true;
   updateActions();
@@ -570,6 +577,28 @@ function tableMessage(body,message) {
   body.replaceChildren(tr);
 }
 
+async function revokeCertificates(cert) {
+  if (!state.authenticated || state.revoking || state.remoteRevoking || state.generating || state.scanning) return;
+  const question = cert
+    ? `Revoke ${cert.deviceName} (${cert.serialNumber})? All configs using it will stop working.`
+    : "Revoke ALL persistent certificates on your account, including other devices? Their configs will stop working. This cannot be undone.";
+  if (!confirm(question)) return;
+  state.revoking = true;
+  updateActions();
+  try {
+    const data = cert
+      ? await api("certificates/" + encodeURIComponent(cert.serialNumber),"DELETE")
+      : await api("certificates/revoke-all","POST");
+    showToast(`Revoked ${data.revoked} certificate(s).`,"success");
+  } catch (error) {
+    showToast(error.message, "error");
+  } finally {
+    state.revoking = false;
+    updateActions();
+    await loadCertificates();
+  }
+}
+
 async function loadCertificates() {
   const body = $("certsTableBody");
   $("revokeAllCertsBtn").disabled = true;
@@ -582,21 +611,15 @@ async function loadCertificates() {
     if (!certificates.length) return tableMessage(body,"No persistent certificates found.");
     const soon = certificates.filter(c => c.expiryState === "expiring").length;
     $("certSummary").textContent = `${certificates.length} listed · ${soon} expiring within 7 days`;
-    $("revokeAllCertsBtn").disabled = state.generating;
     body.replaceChildren(...certificates.map(cert => {
       const tr = node("tr");
       const operations = node("td");
-      const revoke = action("Revoke", () => run(revoke,async () => {
-        if (!confirm(`Revoke ${cert.deviceName} (${cert.serialNumber})? All configs using it will stop working.`)) return;
-        await api("certificates/" + encodeURIComponent(cert.serialNumber),"DELETE");
-        loadCertificates();
-      }),"danger");
-      revoke.disabled = state.generating;
-      operations.append(revoke);
+      operations.append(action("Revoke", () => revokeCertificates(cert),"danger"));
       tr.append(node("td","",cert.deviceName),node("td","mono",cert.serialNumber),
         node("td",cert.expiryState,cert.expiresAt),operations);
       return tr;
     }));
+    updateActions();
   } catch (err) {
     tableMessage(body,err.message);
   }
@@ -735,12 +758,7 @@ function initEvents() {
   $("viewGenerated").onclick = () => switchTab("configs");
   $("refreshConfigsBtn").onclick = loadConfigs;
   $("refreshCertsBtn").onclick = loadCertificates;
-  $("revokeAllCertsBtn").onclick = () => run($("revokeAllCertsBtn"), async () => {
-    if (!confirm("Revoke ALL persistent certificates on your account, including other devices? Their configs will stop working. This cannot be undone.")) return;
-    const data = await api("certificates/revoke-all","POST");
-    showToast(`Revoked ${data.revoked} certificate(s).`,"success");
-    loadCertificates();
-  });
+  $("revokeAllCertsBtn").onclick = () => revokeCertificates();
   $("headerAutoDetectBtn").onclick = () => {
     switchTab("account");
     run($("detectProxyBtn"),detectLocalProxies);

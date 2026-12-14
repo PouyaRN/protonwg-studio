@@ -40,7 +40,7 @@ from .jobs import (
     server_from_job_dict,
     summarize_job,
 )
-from .proxy import detect_local_proxies, redact_proxy, set_proxy, test_proton_api
+from .proxy import detect_local_proxies, proton_wg_proxy, redact_proxy, set_proxy, test_proton_api
 from .ratelimit import (
     AdaptiveCooldown,
     COOLDOWN_REVOKE_START,
@@ -130,6 +130,9 @@ class ProtonWGService:
         self.plan_label: str = "Not Signed In"
         self.max_tier: int = 0
         self.proxy_url: Optional[str] = None
+        self.proxy_source = "direct"
+        self.proxy_warning: str | None = None
+        self.config_proxy_available = False
         self.output_dir: str = default_output_dir
         self.session_source: Optional[str] = None
         self.restoring_session: bool = False
@@ -204,6 +207,9 @@ class ProtonWGService:
             "exitCountries": self._countries.get("exit", []),
             "proxy": redact_proxy(self.proxy_url or ""),
             "proxyConfigured": bool(self.proxy_url),
+            "proxySource": self.proxy_source,
+            "proxyWarning": self.proxy_warning,
+            "configProxyAvailable": self.config_proxy_available,
             "outputDir": self.output_dir,
             "allowedUdpPorts": self.allowed_udp_ports,
             "allowedTcpPorts": self.allowed_tcp_ports,
@@ -225,12 +231,47 @@ class ProtonWGService:
         return await detect_local_proxies()
 
     async def test_api(self, proxy: str | None = None) -> dict:
+        if not proxy and self.proxy_warning:
+            return {"ok": False, "status": None, "latency_ms": None, "error": self.proxy_warning}
         target = proxy if proxy is not None else self.proxy_url
         return await test_proton_api(target)
 
-    def apply_proxy(self, proxy: str | None) -> dict[str, Any]:
+    def _restore_proxy(self) -> None:
+        saved = get_app_setting("proxy")
+        self.proxy_warning = None
+        try:
+            configured = proton_wg_proxy()
+            self.config_proxy_available = bool(configured)
+        except ValueError as exc:
+            configured = None
+            self.config_proxy_available = True  # Allow retry after the file is corrected.
+            if saved is None:
+                self.proxy_warning = str(exc)
+        # False explicitly means direct. An absent key follows the Linux config.
+        source = "proton-wg"
+        if saved is False:
+            configured = None
+        elif isinstance(saved, str) and saved.strip():
+            configured, source = saved, "studio"
+        try:
+            self.proxy_url = set_proxy(configured)
+        except ValueError as exc:
+            self.proxy_url = set_proxy(None)
+            self.proxy_warning = str(exc)
+        self.proxy_source = source if self.proxy_url else "direct"
+        if self.proxy_warning:
+            self.proxy_warning += " Check the proxy or choose Use direct."
+
+    def apply_proxy(self, proxy: str | None, *, from_config: bool = False) -> dict[str, Any]:
+        if from_config:
+            proxy = proton_wg_proxy()
+            if not proxy:
+                raise ValueError("No proxy is set in proton-wg/config.json.")
         self.proxy_url = set_proxy(proxy)
-        set_app_setting("proxy", self.proxy_url)
+        self.proxy_source = "proton-wg" if from_config else "studio" if self.proxy_url else "direct"
+        self.proxy_warning = None
+        # Following proton-wg must never copy its credentials into Studio's store.
+        set_app_setting("proxy", None if from_config else self.proxy_url or False)
         return {"proxy": redact_proxy(self.proxy_url or ""), "proxyConfigured": bool(self.proxy_url)}
 
     # --- Auth ---
@@ -301,13 +342,13 @@ class ProtonWGService:
 
     def restore_saved_session_sync(self) -> dict[str, Any]:
         self._require_no_revocation()
-        saved_proxy = get_app_setting("proxy")
-        if isinstance(saved_proxy, str) and saved_proxy.strip():
-            try:
-                self.proxy_url = set_proxy(saved_proxy)
-            except ValueError:
-                pass
+        self._restore_proxy()
+        # A broken proxy preference must not cause a silent direct sign-in.
+        if self.proxy_warning:
+            self.restore_warning = "Automatic sign-in paused. Check the proxy and choose Reconnect."
+            return self.get_status()
 
+        self.restore_warning = None
         self._migrate_legacy_json_keyring()
 
         try:
@@ -403,6 +444,8 @@ class ProtonWGService:
             raise ValueError("Sign out before switching accounts.")
         if proxy is not None:
             self.apply_proxy(proxy)
+        if self.proxy_warning:
+            raise ValueError(self.proxy_warning)
 
         clean_user = username.strip()
         sso = ProtonSSO(user_agent=USER_AGENT, appversion=PROTONVPN_APP_VERSION)

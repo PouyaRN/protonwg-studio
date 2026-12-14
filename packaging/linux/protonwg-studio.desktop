@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=ProtonWG Studio
+Comment=Find Proton VPN servers and generate WireGuard configurations
+Exec=protonwg-studio
+Icon=protonwg-studio
+Terminal=false
+Categories=Network;
+Keywords=Proton;VPN;WireGuard;

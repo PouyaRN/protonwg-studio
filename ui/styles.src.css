@@ -406,10 +406,13 @@ body.desktop-app { --title-height: 39px; }
   padding: 16px 18px 7px; border-bottom: 1px solid var(--line);
 }
 .results-tools .choice { width: 149px; }
-.results-tools .spread { grid-column: 1/-1; }
+.results-tools .spread { grid-column: 1/-1; flex-wrap: wrap; gap: 4px; }
+.results-tools .spread > div { gap: 0; margin-left: auto; }
 .results-tools label { gap: 10px; cursor: pointer; }
 #visibleStats { font-size: 12px; font-weight: 400; color: var(--muted); }
-#selectTop, #clearSelection { color: var(--accent); min-height: 32px; padding-block: 5px; }
+#selectTop, #clearSelection, #toggleResults { min-height: 32px; padding-block: 5px; }
+#selectTop, #clearSelection { color: var(--accent); }
+#limitHelp { font-size: 12px; }
 .server-scroll { flex: 1; overflow: auto; min-height: 0; overscroll-behavior: contain; }
 .search {
   padding-inline: 12px; color: var(--muted); border: 1px solid var(--line); border-radius: 11px;
@@ -577,6 +580,7 @@ dialog > .spread:last-child { border-top: 1px solid var(--line); }
   .selection-bar { padding: 10px 12px; }
   .results-tools { gap: 5px 8px; padding: 12px 12px 4px; }
   .results-tools .choice { width: 120px; font-size: 12px; }
+  #selectTop, #toggleResults { font-size: 12px; padding-inline: 6px; min-height: 38px; }
   #visibleStats { display: none; }
   #choiceList [role=option] { min-height: 42px; }
   .search { padding-inline: 8px; gap: 5px; }

@@ -14,8 +14,6 @@ import time
 import math
 import shutil
 import getpass
-import aiohttp
-from urllib.parse import urlsplit
 import logging
 import re
 import base64
@@ -34,6 +32,7 @@ from datetime import datetime, timezone
 from core import __version__
 from core.configs import config_files, expiry_comment, expiry_state, expiry_timestamp, validate_stem
 from core.jobs import load_job, save_job
+from core.proxy import proton_wg_proxy, redact_proxy, set_proxy
 from core.scanner import score_server
 from core.selection import SERVER_TYPES, country_codes, matches_types
 from proton.vpn.session.servers.types import ServerFeatureEnum
@@ -62,9 +61,9 @@ typical workflow:
   3. generate configs for ONLY the servers in that file (waits 1 minute between certificate requests by default):
        %(prog)s -y http://proxyhost:8080 -d ./configs
 
-credentials and proxy (so they stay out of your shell history), highest priority first:
-  command line flag > environment variable > constant at the top of this script > prompt
-  PROTON_USERNAME, PROTON_PASSWORD, PROTON_PROXY (HTTPS_PROXY is also read)
+credentials and proxy, highest priority first:
+  credentials: flags > PROTON_USERNAME and PROTON_PASSWORD > script settings > prompt
+  proxy: --proxy > PROTON_PROXY > script setting > Linux proton-wg/config.json > HTTPS_PROXY
 
 notes:
   * --servers all|free picks which servers are used. Default: 'all' (every server your plan can use) for paid
@@ -109,34 +108,9 @@ PROTONVPN_APP_VERSION = f"LinuxVPN_{PROTONVPN_VERSION}"
 USER_AGENT = (f"ProtonVPN/{PROTONVPN_VERSION} (Linux; {distro.name()}/{distro.version()})")
 
 
-def redactProxy(proxy: str) -> str:
-    # hide any user:password@ part of a proxy url before logging it
-    parts = urlsplit(proxy)
-    if (parts.username or parts.password):
-        return proxy.replace(parts.netloc, f"***@{parts.hostname}" + (f":{parts.port}" if parts.port else ""), 1)
-    return proxy
-
-
-def configureProxy(proxy: str) -> None:
-    """
-    Route all Proton API traffic through an HTTP proxy (CONNECT tunnel).
-    The TLS session (including Proton's certificate pinning) is still end-to-end
-    with Proton, so the proxy only sees which host you connect to, not the content.
-    The proxy also does the DNS lookup, which helps where DNS is blocked.
-    """
-    parts = urlsplit(proxy)
-    if (parts.scheme not in ("http", "https") or not parts.hostname):
-        raise ValueError("Proxy must look like http://host:port or http://user:pass@host:port")
-
-    for name in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"):
-        os.environ[name] = proxy
-    for name in ("NO_PROXY", "no_proxy", "ALL_PROXY", "all_proxy"):
-        os.environ.pop(name, None)
-
-    # proton-core creates its own aiohttp.ClientSession for every request without
-    # a proxy option, so make every session honour the proxy environment variables
-    originalClientSession = aiohttp.ClientSession
-    aiohttp.ClientSession = lambda *a, **kw: originalClientSession(*a, **{**kw, "trust_env": True})
+def resolve_cli_proxy(explicit: str | None) -> str | None:
+    return (explicit or os.environ.get("PROTON_PROXY") or DEFAULT_PROXY
+            or proton_wg_proxy() or os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy"))
 
 
 PING_CONCURRENCY = 64
@@ -1537,7 +1511,7 @@ AllowedIPs = 0.0.0.0/0
             account = parser.add_argument_group("account and connection")
             account.add_argument("-u", "--username", metavar = "USER", help = "Username for proton vpn account. If omitted: PROTON_USERNAME env var, then script constant, then prompt", default = None)
             account.add_argument("-p", "--password", metavar = "PASSWORD", help = "Password for proton vpn account (visible in shell history and ps! prefer the prompt or PROTON_PASSWORD env var)", default = None)
-            account.add_argument("-y", "--proxy", metavar = "URL", help = "HTTP proxy for all requests to Proton, ie http://host:8080 or http://user:pass@host:8080. If omitted: PROTON_PROXY or HTTPS_PROXY env var, then script constant", default = None)
+            account.add_argument("-y", "--proxy", metavar = "URL", help = "HTTP(S) proxy for the Proton API. Defaults to PROTON_PROXY, the script setting, Linux proton-wg/config.json, then HTTPS_PROXY.", default = None)
             account.add_argument("-v", "--verbose", metavar = "LEVEL", help = "Verbosity level. 0 = errors (default), 1 = info, 2 = debug", default = 0, type = int)
             account.add_argument("-b", "--session", help = "Create session-scoped configs. Implies --nologout so session-scoped configs stay active", action = "store_true")
             account.add_argument("-g", "--nologout", help = "Do not log out of session. ie keep existing session-scoped configs active", action = "store_true")
@@ -1651,14 +1625,16 @@ AllowedIPs = 0.0.0.0/0
             safeArgs = vars(args).copy()
             safeArgs["password"] = "***"
             if (safeArgs.get("proxy")):
-                safeArgs["proxy"] = redactProxy(safeArgs["proxy"])
+                safeArgs["proxy"] = redact_proxy(safeArgs["proxy"])
             self.logger.debug(f"args: {safeArgs}")
 
-            proxy = (args.proxy or os.environ.get("PROTON_PROXY") or DEFAULT_PROXY
-                     or os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy"))
+            try:
+                proxy = set_proxy(resolve_cli_proxy(args.proxy))
+            except ValueError as error:
+                self.logger.error("%s", error)
+                return 2
             if (proxy):
-                configureProxy(proxy)
-                self.logger.info(f"Routing all Proton requests through proxy {redactProxy(proxy)}")
+                self.logger.info(f"Routing all Proton requests through proxy {redact_proxy(proxy)}")
 
             Loader.set_all("transport", { "AiohttpTransport": AiohttpTransport })
             self.logger.debug("configured aiohttp as transport")

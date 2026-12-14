@@ -14,6 +14,7 @@ proton-servers.txt
 # Build / packaging artifacts
 build/
 dist/
+release/
 *.spec
 node_modules/
 

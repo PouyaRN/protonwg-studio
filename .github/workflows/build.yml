@@ -40,6 +40,7 @@ jobs:
           node --check ui/controls.js
           bash -n scripts/sign-test.sh
           bash -n scripts/verify-test-signature.sh
+          bash -n scripts/package-linux.sh
 
   build:
     needs: test
@@ -62,11 +63,11 @@ jobs:
           - os: ubuntu-24.04
             platform: linux
             artifact: ProtonWG-Studio-Linux-x64
-            asset: ProtonWG-Studio-Linux-x64.tar.gz
+            asset: ProtonWG-Studio-Linux-x64
           - os: ubuntu-24.04-arm
             platform: linux
             artifact: ProtonWG-Studio-Linux-arm64
-            asset: ProtonWG-Studio-Linux-arm64.tar.gz
+            asset: ProtonWG-Studio-Linux-arm64
 
     runs-on: ${{ matrix.os }}
 
@@ -81,12 +82,12 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install Linux GTK / WebKit dependencies
+      - name: Install Linux desktop and packaging dependencies
         if: matrix.platform == 'linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-webkit2-4.1 libcairo2-dev libgirepository1.0-dev pkg-config || \
-          sudo apt-get install -y python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-webkit2-4.1 libcairo2-dev libgirepository-2.0-dev pkg-config || true
+          sudo apt-get install -y --no-install-recommends rpm cpio desktop-file-utils \
+            gir1.2-gtk-3.0 gir1.2-webkit2-4.1 libcairo2-dev libgirepository1.0-dev pkg-config
 
       - name: Install Python dependencies
         run: |
@@ -100,7 +101,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt pyinstaller
           if [ "${{ matrix.platform }}" = "linux" ]; then
-            pip install PyGObject || true
+            pip install PyGObject==3.48.2
           fi
         shell: bash
 
@@ -156,17 +157,15 @@ jobs:
           mkdir -p release
           ditto -c -k --sequesterRsrc --keepParent dist/ProtonWG-Studio.app "release/${{ matrix.asset }}"
 
-      - name: Package Linux release asset
+      - name: Build and verify Linux binary, DEB and RPM
         if: matrix.platform == 'linux'
-        run: |
-          mkdir -p release
-          tar -czf "release/${{ matrix.asset }}" -C dist ProtonWG-Studio
+        run: bash scripts/package-linux.sh
 
       - name: Upload build artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ${{ matrix.platform == 'windows' && 'unsigned-windows' || matrix.artifact }}
-          path: release/${{ matrix.asset }}
+          path: release/${{ matrix.asset }}*
           if-no-files-found: error
 
   sign-windows:
@@ -263,8 +262,8 @@ jobs:
         working-directory: release-assets
         run: |
           set -euo pipefail
-          files=("$WINDOWS_ASSET" ProtonWG-Studio-{Linux-{arm64,x64}.tar.gz,macOS-{arm64,x64}.zip})
-          test "$(find . -type f | wc -l)" = 5
+          files=("$WINDOWS_ASSET" ProtonWG-Studio-Linux-{arm64,x64}{,.deb,.rpm} ProtonWG-Studio-macOS-{arm64,x64}.zip)
+          test "$(find . -type f | wc -l)" = "${#files[@]}"
           for file in "${files[@]}"; do test -s "$file"; done
           sha256sum "${files[@]}" > SHA256SUMS.txt
           sha256sum --check SHA256SUMS.txt
@@ -273,7 +272,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           POLICY: ${{ vars.SIGNPATH_POLICY_SLUG || 'test-signing' }}
         run: |
-          if [[ "$GITHUB_REF_NAME" == v1.2.0 ]]; then
+          if [[ "$GITHUB_REF_NAME" == v1.3.0 ]]; then
+            cat > notes.md <<'NOTES'
+          ## What's new in 1.3.0
+          - Scans now show the top 15 matches by default, including on free accounts. Change **Result limit** under Filters. Search and sorting apply to the full scan before the limit. Use **Show all** to see every match.
+          - On Linux, Studio and the CLI read the HTTP(S) proxy in `~/.config/proton-wg/config.json` or your XDG config directory. A saved Studio proxy or **Use direct** takes priority. Use **Account & proxy** to switch back.
+          - The Linux desktop window now works with WebKitGTK private browsing and the app's content security policy.
+          - Linux x64 and arm64 downloads now include a standalone executable, a Debian package and an RPM. The packages add a desktop launcher and the `protonwg-studio` command.
+
+          NOTES
+          elif [[ "$GITHUB_REF_NAME" == v1.2.0 ]]; then
             cat > notes.md <<'NOTES'
           ## What's new in 1.2.0
           - Review your route, server types, required features, load limit and reachability settings before scanning.
@@ -296,7 +304,11 @@ jobs:
           fi
           cat >> notes.md <<'NOTES'
           ## Downloads
-          Choose the Windows x64 executable, a macOS ZIP for Apple Silicon (arm64) or Intel (x64), or a Linux archive for arm64 or x64. Verify your download against `SHA256SUMS.txt`.
+          Verify your download against `SHA256SUMS.txt`. Choose one file for your system.
+
+          - **Windows** — x64 executable.
+          - **macOS** — ZIP for Apple Silicon (arm64) or Intel (x64).
+          - **Linux** — install the `.deb` or `.rpm` for your architecture, or run the standalone download with `chmod +x ProtonWG-Studio-Linux-x64 && ./ProtonWG-Studio-Linux-x64`. Replace `x64` with `arm64` on ARM. Use `--web` for browser mode.
 
           ### [Code signing policy](https://github.com/PouyaRN/protonwg-studio#code-signing-policy)
           NOTES

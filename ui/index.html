@@ -214,7 +214,10 @@
             </select>
             <div class="spread">
               <label class="row"><input id="selectAllCheckbox" type="checkbox" aria-label="Select all visible servers"><span id="visibleCount"></span><span id="visibleStats"></span></label>
-              <button id="selectTop" class="quiet">Top 15</button>
+              <div class="row">
+                <button id="toggleResults" class="quiet hidden" aria-controls="serverTable">Show all</button>
+                <button id="selectTop" class="quiet">Select top 15</button>
+              </div>
             </div>
           </div>
           <div class="server-scroll" id="serverScroll">
@@ -311,10 +314,12 @@
         <section class="card">
           <h2>API proxy</h2>
           <p>Only Proton API requests use this proxy. Server checks and WireGuard handshakes always run directly.</p>
+          <p id="proxySource" role="status"></p>
           <label>HTTP proxy URL<input id="proxyInput" type="text" placeholder="http://127.0.0.1:7890" dir="ltr" autocomplete="off" spellcheck="false"></label>
           <div class="row wrap">
             <button id="detectProxyBtn" class="outline"><svg class="icon" aria-hidden="true"><use href="#ic-auto_fix_high"></use></svg>Auto-detect</button><button id="testProxyBtn" class="outline"><svg class="icon" aria-hidden="true"><use href="#ic-network_check"></use></svg>Test API</button>
             <button id="saveProxyBtn" class="primary">Apply</button><button id="clearProxyBtn" class="quiet">Use direct</button>
+            <button id="configProxyBtn" class="outline hidden">Use proton-wg proxy</button>
           </div>
           <div id="detectedProxiesList" class="hidden"><p>Choose a local proxy</p><div id="detectedProxiesChips" class="row wrap"></div></div>
         </section>
@@ -329,7 +334,8 @@
         <label>Entry country<select id="filterCountry"><option value="">Any country</option></select></label>
         <label>Exit country<select id="filterExitCountry"><option value="">Any country</option></select></label>
         <label>Server plan<select id="filterTier"><option value="auto">Automatic</option><option value="all">All plan servers</option><option value="free">Free only</option></select></label>
-        <label>Top selection size<input id="topCount" type="number" value="15" min="1" max="10000"></label>
+        <label>Result limit<input id="topCount" type="number" value="15" min="1" max="10000" required aria-describedby="limitHelp"></label>
+        <p class="whole" id="limitHelp">Show the first matches after sorting. Use Show all in the results to see more.</p>
       </div>
       <fieldset><legend>Server types · match any</legend><div class="row wrap">
           <button type="button" class="chip" id="typeNormal" data-type="normal" aria-pressed="false">Normal</button>

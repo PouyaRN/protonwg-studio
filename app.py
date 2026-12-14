@@ -15,6 +15,9 @@ import uvicorn
 
 from server import UI_DIR, app as fastapi_app
 
+# Startup probes always target this process on loopback, even on hosts with HTTP_PROXY.
+_local_http = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
 
 def _desktop_window(webview, url: str):
     """Attach the local title bar to this window only."""
@@ -63,7 +66,25 @@ def _desktop_window(webview, url: str):
         )
         window.resize(max(360, min(16384, int(width))), max(520, min(16384, int(height))), fixed)
 
-    window.expose(window_action, resize_window)
+    if sys.platform == "win32":
+        window.expose(window_action, resize_window)
+    else:
+        # WebKit enforces the page CSP on generated pywebview function wrappers.
+        # State events carry only the window controls and need no dynamic script.
+        def handle_command(event, key, data):
+            if event != "change" or key != "studioWindow" or not isinstance(data, dict):
+                return
+            action = data.get("action")
+            if action == "resize":
+                width, height, edge = data.get("width"), data.get("height"), data.get("edge")
+                if isinstance(width, int) and isinstance(height, int) and isinstance(edge, str):
+                    resize_window(width, height, edge)
+            elif action in ("close", "minimize", "toggle", "state"):
+                current = window_action(action)
+                if action == "state":
+                    set_maximized(current)
+
+        window.state += handle_command
     window.events.maximized += lambda: set_maximized(True)
     window.events.restored += lambda: set_maximized(False)
 
@@ -102,7 +123,7 @@ def _wait_until_ready(url: str, timeout: float = 10.0) -> None:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
-            with urllib.request.urlopen(f"{url}/api/status", timeout=1.0) as resp:
+            with _local_http.open(f"{url}/api/status", timeout=1.0) as resp:
                 if resp.status == 200:
                     return
         except Exception:
@@ -145,7 +166,7 @@ def main() -> int:
                 "/api/status", "/", "/ui/assets/styles.css", "/ui/assets/icon.png",
                 "/ui/controls.js", "/ui/app.js",
             ):
-                with urllib.request.urlopen(f"{url}{endpoint}", timeout=3.0) as resp:
+                with _local_http.open(f"{url}{endpoint}", timeout=3.0) as resp:
                     if resp.status != 200:
                         raise RuntimeError(f"Unexpected status {resp.status} for {endpoint}")
             print("ProtonWG Studio self-check OK")

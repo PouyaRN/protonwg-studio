@@ -5,11 +5,17 @@ const $ = id => document.getElementById(id);
 const all = selector => [...document.querySelectorAll(selector)];
 const mobileNav = matchMedia("(max-width: 900px)");
 const smallScreen = matchMedia("(max-width: 1149px)");
+function savedTheme() {
+  // Private WebKitGTK windows may disable Web Storage entirely.
+  try { return window.localStorage?.getItem("pwg_theme") || "dark"; }
+  catch { return "dark"; }
+}
 const state = {
-  tab: "scanner", theme: localStorage.getItem("pwg_theme") || "dark",
+  tab: "scanner", theme: savedTheme(),
   authenticated: false, scanning: false, generating: false, scanned: false,
   revoking: false, remoteRevoking: false,
   selectedIds: new Set(), servers: [], proxy: "", netshield: 2,
+  resultLimit: 15, showAllResults: false,
   scanTitle: "", scanSummary: "",
   pendingJob: null, scanTimer: null, genTimer: null,
 };
@@ -80,7 +86,8 @@ function applyTheme() {
   document.documentElement.classList.toggle("dark", dark);
   $("themeIcon").querySelector("use").setAttribute("href", dark ? "#ic-light_mode" : "#ic-dark_mode");
   $("themeLabel").textContent = dark ? "Light mode" : "Dark mode";
-  localStorage.setItem("pwg_theme", state.theme);
+  try { window.localStorage?.setItem("pwg_theme", state.theme); }
+  catch { /* Theme changes still work for this session and in saved preferences. */ }
 }
 
 function toggleMenu(open) {
@@ -181,7 +188,7 @@ async function refreshStatus() {
   state.proxy = st.proxy || "";
   $("sidebarAuthText").textContent = st.authenticated ? st.username : "Sign in";
   $("sidebarPlan").textContent = st.authenticated ? st.plan : "Proton VPN";
-  $("sidebarProxyBadge").textContent = st.proxyConfigured ? "Proxy enabled" : "Direct connection";
+  $("sidebarProxyBadge").textContent = st.proxyWarning ? "Check proxy" : st.proxyConfigured ? "Proxy enabled" : "Direct connection";
   $("appVersion").textContent = "v" + st.version;
   $("avatar").textContent = (st.username || "P").slice(0,1).toUpperCase();
   $("accountBadge").textContent = st.authenticated ? `${st.username} · ${st.plan}` : "Signed out";
@@ -192,6 +199,13 @@ async function refreshStatus() {
   show("logoutBtn", st.authenticated);
   // A masked proxy URL is display-only. Never submit it as replacement credentials.
   $("proxyInput").placeholder = state.proxy || "http://127.0.0.1:7890";
+  const inherited = st.proxySource === "proton-wg";
+  $("proxySource").textContent = st.proxyWarning || (inherited
+    ? "Using the proxy from proton-wg/config.json."
+    : st.proxyConfigured ? "Using the proxy saved in Studio." : "Using a direct connection.");
+  $("proxySource").classList.toggle("expiring", !!st.proxyWarning);
+  show("configProxyBtn", !!st.configProxyAvailable);
+  $("configProxyBtn").textContent = inherited ? "Reload proton-wg proxy" : "Use proton-wg proxy";
   const ports = st.allowedUdpPorts || [];
   setChoices("optDefaultPort", ports, `Auto (${ports.includes(51820) ? 51820 : ports[0] || 51820})`);
   if (!state.scanned) setCountries(st);
@@ -266,7 +280,6 @@ function syncControls() {
     opts.pingPorts !== "auto", opts.pingTimeout !== 2].filter(Boolean).length
     + opts.features.length + opts.serverTypes.length;
   $("filterLabel").textContent = count ? `Filters · ${count}` : "Filters";
-  $("selectTop").textContent = "Top " + Number($("topCount").value);
   $("planSummary").textContent = $("filterTier").selectedOptions[0]?.textContent || "Automatic";
   $("routeSummary").textContent = `${$("filterCountry").value || "Any"} → ${$("filterExitCountry").value || "Any"}`;
   $("typeSummary").textContent = all("[data-type][aria-pressed=true]").map(b => b.textContent).join(", ") || "All types";
@@ -283,6 +296,8 @@ function restorePreferences(prefs) {
   state.theme = prefs.theme;
   applyTheme();
   $("topCount").value = prefs.topCount;
+  state.resultLimit = prefs.topCount;
+  state.showAllResults = false;
   $("filterTier").value = scan.serversMode;
   for (const [id, value] of [["filterCountry", scan.entryCountries[0]], ["filterExitCountry", scan.exitCountries[0]]]) {
     if (value && ![...$(id).options].some(option => option.value === value)) $(id).add(new Option(value, value));
@@ -322,6 +337,7 @@ function clearFilters() {
   $("filterUniqueIp").checked = true;
   $("filterSort").value = "bestscore";
   $("topCount").value = 15;
+  limitResults(15);
   syncControls();
   renderServerTable();
 }
@@ -345,6 +361,16 @@ function filteredServers() {
   if (opts.sortBy === "lowping") rows.sort(byPing);
   if (opts.sortBy === "bestscore") rows.sort((a,b) => (b.score ?? -1) - (a.score ?? -1) || byPing(a,b));
   return rows;
+}
+
+function limitResults(size) {
+  state.resultLimit = size;
+  state.showAllResults = false;
+  // Reducing the visible list also narrows an expanded selection.
+  if (state.selectedIds.size) {
+    const top = filteredServers().slice(0, size);
+    state.selectedIds = new Set(top.filter(s => state.selectedIds.has(s.id)).map(s => s.id));
+  }
 }
 
 function scoreBadge(score) {
@@ -389,7 +415,14 @@ function serverRow(s) {
 }
 
 function renderServerTable() {
-  const rows = state.visible = filteredServers();
+  // Search and rank the complete scan, then apply the display limit.
+  const matches = filteredServers();
+  const rows = state.visible = state.showAllResults ? matches : matches.slice(0, state.resultLimit);
+  const limited = rows.length < matches.length;
+  show("toggleResults", matches.length > state.resultLimit);
+  $("toggleResults").textContent = limited ? "Show all" : "Show fewer";
+  $("toggleResults").setAttribute("aria-expanded", String(state.showAllResults));
+  $("selectTop").textContent = "Select top " + (Math.min(state.resultLimit, rows.length) || state.resultLimit);
   const results = state.servers.length > 0;
   $("discovery").classList.toggle("has-results", results);
   show("scanSetup", !results);
@@ -405,7 +438,8 @@ function renderServerTable() {
       ? "Scan the servers on your plan, then select the ones you want to use."
       : "Sign in to scan the servers on your Proton VPN plan.";
   }
-  $("visibleCount").textContent = `${rows.length} server${rows.length === 1 ? "" : "s"}`;
+  $("visibleCount").textContent = limited
+    ? `${rows.length} of ${matches.length}` : `${rows.length} server${rows.length === 1 ? "" : "s"}`;
   const countries = new Set(rows.map(s => s.exitCountry).filter(Boolean)).size;
   const best = rows.reduce((min, s) => Math.min(min, s.ping ?? Infinity), Infinity);
   $("visibleStats").textContent = [
@@ -437,6 +471,7 @@ async function pollScan() {
   clearTimeout(state.scanTimer);
   state.scanning = true;
   state.scanned = false;
+  state.showAllResults = false;
   state.scanTitle = "Checking servers";
   state.scanSummary = "Getting the server list…";
   state.servers = [];
@@ -645,11 +680,11 @@ async function loadCertificates() {
   }
 }
 
-async function applyProxy(value) {
-  await api("proxy/set","POST",{proxy:value});
+async function applyProxy(value, fromConfig = false) {
+  await api("proxy/set","POST",{proxy:value, fromConfig});
   $("proxyInput").value = "";
   await refreshStatus();
-  showToast(value ? "API proxy saved." : "Using a direct connection.","success");
+  showToast(fromConfig ? "Using the proton-wg proxy." : value ? "API proxy saved." : "Using a direct connection.","success");
 }
 
 async function detectLocalProxies() {
@@ -745,7 +780,12 @@ function initEvents() {
     syncControls();
   });
   $("filtersSheet").oninput = syncControls;
-  $("filtersSheet").onclose = renderServerTable;
+  $("filtersSheet").onclose = () => {
+    const input = $("topCount");
+    if (!input.validity.valid) input.value = state.resultLimit;
+    if (input.valueAsNumber !== state.resultLimit) limitResults(input.valueAsNumber);
+    renderServerTable();
+  };
   $("resetFilters").onclick = clearFilters;
   $("applyFilters").onclick = () => {
     if (all("#filtersSheet input").every(el => el.reportValidity())) $("filtersSheet").close();
@@ -754,7 +794,14 @@ function initEvents() {
   $("optOutputDir").onchange = syncFolder;
   $("filterSearch").oninput = renderServerTable;
   $("filterSort").onchange = renderServerTable;
+  $("toggleResults").onclick = () => {
+    if (state.showAllResults) limitResults(state.resultLimit);
+    else state.showAllResults = true;
+    renderServerTable();
+    $("serverScroll").scrollTop = 0;
+  };
   $("selectAllCheckbox").onchange = e => {
+    if (e.target.checked) state.selectedIds.clear();
     for (const row of state.visible) {
       if (e.target.checked) state.selectedIds.add(row.id);
       else state.selectedIds.delete(row.id);
@@ -762,9 +809,7 @@ function initEvents() {
     renderServerTable();
   };
   $("selectTop").onclick = () => {
-    const size = Number($("topCount").value);
-    if (!$("topCount").checkValidity() || !size) return $("filtersSheet").showModal();
-    state.selectedIds = new Set(state.visible.slice(0,size).map(s => s.id));
+    state.selectedIds = new Set(state.visible.slice(0,state.resultLimit).map(s => s.id));
     renderServerTable();
   };
   $("clearSelection").onclick = () => {
@@ -797,6 +842,7 @@ function initEvents() {
     run($("saveProxyBtn"),() => applyProxy(proxy));
   };
   $("clearProxyBtn").onclick = () => run($("clearProxyBtn"),() => applyProxy(null));
+  $("configProxyBtn").onclick = () => run($("configProxyBtn"),() => applyProxy(null, true));
   $("restoreSessionBtn").onclick = () => run($("restoreSessionBtn"),async () => {
     await api("auth/restore","POST");
     await refreshStatus();

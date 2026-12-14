@@ -165,8 +165,19 @@ const studioControls = (() => {
 
 // The browser version keeps its own frame. Never show inert title-bar buttons.
 window.addEventListener("pywebviewready", () => {
-  const api = window.pywebview?.api;
-  if (!api?.window_action) return;
+  const bridge = window.pywebview;
+  const api = bridge?.api;
+  if (!api?.window_action && !bridge?.state) return;
+  let sequence = 0;
+  const send = (action, size) => {
+    if (api?.window_action) {
+      if (size) return api.resize_window(size.width, size.height, size.edge);
+      return api.window_action(action);
+    }
+    // State updates carry a sequence so two consecutive clicks are distinct.
+    bridge.state.studioWindow = {action, sequence:++sequence, ...size};
+    if (size) return new Promise(resolve => requestAnimationFrame(resolve));
+  };
   const drag = document.getElementById("dragRegion");
   const maximize = document.getElementById("windowMaximize");
   window.studioMaximized = maximized => {
@@ -187,10 +198,10 @@ window.addEventListener("pywebviewready", () => {
   document.querySelectorAll("dialog").forEach(dialog => {
     modalChanged.observe(dialog, {attributeFilter:["open"]});
   });
-  document.getElementById("windowClose").onclick = () => api.window_action("close");
-  document.getElementById("windowMinimize").onclick = () => api.window_action("minimize");
-  drag.ondblclick = maximize.onclick = () => api.window_action("toggle");
-  api.window_action("state").then(window.studioMaximized);
+  document.getElementById("windowClose").onclick = () => send("close");
+  document.getElementById("windowMinimize").onclick = () => send("minimize");
+  drag.ondblclick = maximize.onclick = () => send("toggle");
+  send("state")?.then(window.studioMaximized);
 
   // A frameless native window needs its own edge and corner resize handles.
   for (const edge of ["n","ne","e","se","s","sw","w","nw"]) {
@@ -214,7 +225,7 @@ window.addEventListener("pywebviewready", () => {
           while (pending) {
             const size = pending;
             pending = null;
-            await api.resize_window(...size, edge);
+            await send("resize", {width:size[0], height:size[1], edge});
           }
         } finally { resizing = false; }
       };

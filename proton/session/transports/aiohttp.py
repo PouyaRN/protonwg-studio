@@ -63,6 +63,9 @@ class AiohttpCertkeyFingerprint(aiohttp.Fingerprint):
 
 
 class AiohttpTransport(Transport):
+    # Studio has one active account. Read its current proxy on each API call.
+    api_proxy: str | None = None
+
     def __init__(self, session: Session, form_data_transformer: FormDataTransformer = None):
         super().__init__(session)
         self._form_data_transformer = form_data_transformer or FormDataTransformer()
@@ -125,7 +128,8 @@ class AiohttpTransport(Transport):
             try:
                 async with fct(
                         self.http_base_url + endpoint, headers=additional_headers,
-                        json=jsondata, data=form_data, params=params, ssl=ssl_specs
+                        json=jsondata, data=form_data, params=params, ssl=ssl_specs,
+                        proxy=self.api_proxy,
                 ) as ret:
                     if ret.headers['content-type'] != 'application/json':
                         raise ProtonAPINotReachable("API returned non-json results")

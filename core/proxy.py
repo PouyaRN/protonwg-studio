@@ -3,18 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import sys
 import time
+from pathlib import Path
 from urllib.parse import urlsplit
 
 import aiohttp
 
 from proton.session.environments import ProdEnvironment
-from proton.session.transports.aiohttp import AiohttpCertkeyFingerprint
-
-# Capture the original ClientSession once so toggling proxy never stacks wrappers.
-_ORIGINAL_CLIENT_SESSION = aiohttp.ClientSession
+from proton.session.transports.aiohttp import AiohttpCertkeyFingerprint, AiohttpTransport
 
 COMMON_PROXY_PORTS: list[tuple[int, str]] = [
     (7890, "Clash / FlClash / Mihomo"),
@@ -30,52 +29,71 @@ COMMON_PROXY_PORTS: list[tuple[int, str]] = [
     (8888, "HTTP Proxy"),
 ]
 
-_PROXY_ENV_KEYS = ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy")
-_CLEAR_ENV_KEYS = ("NO_PROXY", "no_proxy", "ALL_PROXY", "all_proxy")
-
 
 def redact_proxy(proxy: str) -> str:
-    """Mask any user:password@ credentials inside a proxy URL before logging."""
+    """Display only the endpoint, even if the input is malformed."""
     if not proxy:
         return ""
-    parts = urlsplit(proxy)
-    if parts.username or parts.password:
-        port_part = f":{parts.port}" if parts.port else ""
-        return proxy.replace(parts.netloc, f"***@{parts.hostname}{port_part}", 1)
-    return proxy
+    try:
+        parts = urlsplit(proxy)
+        if not parts.hostname or parts.scheme not in ("http", "https"):
+            return "***"
+        host = f"[{parts.hostname}]" if ":" in parts.hostname else parts.hostname
+        port = f":{parts.port}" if parts.port else ""
+        auth = "***@" if "@" in parts.netloc else ""
+        return f"{parts.scheme}://{auth}{host}{port}"
+    except ValueError:
+        return "***"
 
 
 def validate_proxy_url(proxy: str) -> str:
     """Validate and normalize an HTTP/HTTPS proxy URL."""
     cleaned = proxy.strip()
-    parts = urlsplit(cleaned)
-    if parts.scheme not in ("http", "https") or not parts.hostname:
-        raise ValueError("Proxy URL must look like http://127.0.0.1:7890 or http://user:pass@host:port")
-    if parts.port is None:
-        raise ValueError("Proxy URL must include a numeric port (e.g. :7890)")
+    try:
+        parts = urlsplit(cleaned)
+        valid = (
+            parts.scheme in ("http", "https") and parts.hostname
+            and parts.port != 0 and not parts.netloc.endswith(":")
+            and parts.path in ("", "/") and not parts.query and not parts.fragment
+            and not any(c.isspace() or ord(c) < 32 for c in cleaned)
+        )
+    except ValueError:
+        valid = False
+    if not valid:
+        raise ValueError("Use an HTTP or HTTPS proxy URL such as http://127.0.0.1:7890.")
     return cleaned
+
+
+def proton_wg_proxy() -> str | None:
+    """Read just the Linux proton-wg preference. Never import its account or modify the file."""
+    if not sys.platform.startswith("linux"):
+        return None
+    base = Path(os.environ.get("XDG_CONFIG_HOME") or "")
+    if not base.is_absolute():
+        base = Path.home() / ".config"
+    path = base / "proton-wg" / "config.json"
+    try:
+        if not path.is_file():
+            return None
+        with path.open("rb") as stream:
+            raw = stream.read(65537)
+        if len(raw) > 65536:
+            raise ValueError
+        settings = json.loads(raw.decode("utf-8-sig"))
+        if not isinstance(settings, dict):
+            raise ValueError
+        proxy = settings.get("proxy", "")
+        if not isinstance(proxy, str):
+            raise ValueError
+        return validate_proxy_url(proxy) if proxy.strip() else None
+    except (ValueError, OSError, RecursionError):
+        raise ValueError("Could not read a valid HTTP or HTTPS proxy from proton-wg/config.json.") from None
 
 
 def set_proxy(proxy: str | None) -> str | None:
-    """Enable or disable HTTP proxy routing for all Proton API aiohttp sessions."""
-    if not proxy or not proxy.strip():
-        for name in _PROXY_ENV_KEYS:
-            os.environ.pop(name, None)
-        aiohttp.ClientSession = _ORIGINAL_CLIENT_SESSION
-        return None
-
-    cleaned = validate_proxy_url(proxy)
-    for name in _PROXY_ENV_KEYS:
-        os.environ[name] = cleaned
-    for name in _CLEAR_ENV_KEYS:
-        os.environ.pop(name, None)
-
-    def _proxied_session(*args, **kwargs):
-        kwargs = {**kwargs, "trust_env": True}
-        return _ORIGINAL_CLIENT_SESSION(*args, **kwargs)
-
-    aiohttp.ClientSession = _proxied_session
-    return cleaned
+    """Keep the proxy on the Proton transport, away from loopback requests and child processes."""
+    AiohttpTransport.api_proxy = validate_proxy_url(proxy) if proxy and proxy.strip() else None
+    return AiohttpTransport.api_proxy
 
 
 def _get_windows_system_proxy() -> list[tuple[int, str, str]]:
@@ -165,7 +183,7 @@ async def test_proton_api(proxy: str | None = None, timeout: float = 6.0) -> dic
     start = time.monotonic()
 
     try:
-        async with _ORIGINAL_CLIENT_SESSION(timeout=aiohttp.ClientTimeout(total=timeout)) as session:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout)) as session:
             async with session.get(url, ssl=ssl_ctx, proxy=cleaned_proxy) as resp:
                 await resp.text()
                 latency_ms = round((time.monotonic() - start) * 1000, 1)
@@ -180,5 +198,6 @@ async def test_proton_api(proxy: str | None = None, timeout: float = 6.0) -> dic
             "ok": False,
             "status": None,
             "latency_ms": None,
-            "error": str(exc) or type(exc).__name__,
+            # Connection errors can include the complete proxy address.
+            "error": type(exc).__name__ if cleaned_proxy else str(exc) or type(exc).__name__,
         }

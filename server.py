@@ -73,6 +73,10 @@ class ProxyPayload(BaseModel):
     proxy: Optional[str] = None
 
 
+class SetProxyPayload(ProxyPayload):
+    fromConfig: bool = False
+
+
 class LoginPayload(BaseModel):
     username: str
     password: str
@@ -205,9 +209,9 @@ async def api_proxy_test(payload: ProxyPayload) -> dict[str, Any]:
 
 
 @app.post("/api/proxy/set")
-async def api_proxy_set(payload: ProxyPayload) -> dict[str, Any]:
+async def api_proxy_set(payload: SetProxyPayload) -> dict[str, Any]:
     try:
-        return service.apply_proxy(payload.proxy)
+        return service.apply_proxy(payload.proxy, from_config=payload.fromConfig)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

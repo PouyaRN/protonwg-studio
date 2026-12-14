@@ -6,6 +6,7 @@ import importlib.util
 import io
 import json
 import logging
+import os
 import sys
 import tempfile
 import time
@@ -13,19 +14,22 @@ import unittest
 import urllib.error
 import urllib.request
 import zipfile
+from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 from pydantic import ValidationError
 
 from core import __version__
 from core.configs import expiry_comment, expiry_state, expiry_timestamp
 from core.jobs import job_id, job_path, load_job, new_job, save_job
+from core.proxy import proton_wg_proxy, redact_proxy, set_proxy, test_proton_api as probe_api
 from core.ratelimit import AdaptiveCooldown, parse_cooldown_seconds
 from core.selection import FEATURES, country_codes, matches_types
 from core.service import ProtonWGService
-from proton.session.exceptions import ProtonAPIError
+from proton.session.exceptions import ProtonAPIError, ProtonAPINotReachable
+from proton.session.transports.aiohttp import AiohttpTransport
 from proton.vpn.session.servers.types import LogicalServer
 from server import ConfigOptions, Preferences, ResumePayload, ScanPayload, app, save_preferences
 from test_upgrades import ROOT, _running_test_server
@@ -110,6 +114,7 @@ class InputTests(unittest.TestCase):
             with urllib.request.urlopen(base + "/api/status") as response:
                 self.assertEqual(response.headers["Cache-Control"], "no-store")
                 self.assertIn("frame-ancestors 'none'", response.headers["Content-Security-Policy"])
+                self.assertNotIn("unsafe-eval", response.headers["Content-Security-Policy"])
             for key, value in (("Origin","https://example.org"), ("Host","example.org"),
                                ("Sec-Fetch-Site","cross-site"), ("Origin","null")):
                 request = urllib.request.Request(base + "/api/status", headers={key:value})
@@ -153,6 +158,162 @@ class InputTests(unittest.TestCase):
                 self.assertFalse(tool.readExistingConfigs(Path(tmp), renew_days=7))
         self.assertNotIn(key, str(tool.logger.mock_calls))
         self.assertNotIn(keys[1], str(tool.logger.mock_calls))
+
+
+class ProxyTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.stack = ExitStack()
+        self.addCleanup(self.stack.close)
+        self.home = Path(directory.name)
+        self.config = self.home / "xdg" / "proton-wg" / "config.json"
+        self.config.parent.mkdir(parents=True)
+        self.proxy = "http://account:example-password@[::1]:8080"
+        self.config.write_text(json.dumps({"proxy": self.proxy, "unrelated": "ignored"}))
+        self.stack.enter_context(patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.home / "xdg")}))
+        self.stack.enter_context(patch("core.proxy.sys.platform", "linux"))
+        self.stack.enter_context(patch.object(AiohttpTransport, "api_proxy", None))
+        self.stack.enter_context(patch.object(ProtonWGService, "_active_keyring_info", return_value=("test", True)))
+
+    def test_linux_config_locations_and_platform(self):
+        self.assertEqual(proton_wg_proxy(), self.proxy)
+        with patch("core.proxy.sys.platform", "darwin"):
+            self.assertIsNone(proton_wg_proxy())
+        with patch.object(Path, "home", return_value=self.home):
+            os.environ.pop("XDG_CONFIG_HOME")
+            self.assertIsNone(proton_wg_proxy())
+            target = self.home / ".config" / "proton-wg" / "config.json"
+            target.parent.mkdir(parents=True)
+            target.write_text('{"proxy":"https://localhost"}')
+            self.assertEqual(proton_wg_proxy(), "https://localhost")
+            os.environ["XDG_CONFIG_HOME"] = "relative"
+            self.assertEqual(proton_wg_proxy(), "https://localhost")
+            target.write_text('{"proxy":""}')
+            self.assertIsNone(proton_wg_proxy())
+
+    def test_studio_proxy_precedence_and_direct_persist(self):
+        saved = {}
+        self.stack.enter_context(patch("core.service.get_app_setting", side_effect=saved.get))
+        self.stack.enter_context(patch("core.service.set_app_setting", side_effect=saved.__setitem__))
+        svc = ProtonWGService(str(self.home))
+        original = self.config.read_bytes()
+        svc._restore_proxy()
+        self.assertEqual(AiohttpTransport.api_proxy, self.proxy)
+        self.assertFalse(saved)
+        status = svc.get_status()
+        self.assertEqual(status["proxySource"], "proton-wg")
+        self.assertEqual(status["proxy"], "http://***@[::1]:8080")
+        self.assertNotIn("example-password", str(status))
+        svc.apply_proxy("http://localhost:3128")
+        svc._restore_proxy()
+        self.assertEqual(svc.proxy_source, "studio")
+        self.assertEqual(svc.proxy_url, "http://localhost:3128")
+        svc.apply_proxy(None)
+        self.assertIs(saved["proxy"], False)
+        svc._restore_proxy()
+        self.assertIsNone(AiohttpTransport.api_proxy)
+        self.assertTrue(svc.config_proxy_available)
+        svc.apply_proxy(None, from_config=True)
+        self.assertIsNone(saved["proxy"])
+        self.assertEqual(self.config.read_bytes(), original)
+        self.config.write_text('{"proxy":"http://localhost:7890"}')
+        svc._restore_proxy()
+        self.assertEqual(svc.proxy_url, "http://localhost:7890")
+        self.config.unlink()
+        with self.assertRaises(ValueError):
+            svc.apply_proxy(None, from_config=True)
+        self.assertEqual(svc.proxy_url, "http://localhost:7890")
+
+    def test_invalid_proxy_is_safe_to_display(self):
+        self.stack.enter_context(patch("core.service.get_app_setting", return_value=None))
+        svc = ProtonWGService(str(self.home))
+        for content in ['{"proxy":', '[]', '{"proxy":false}', '{"proxy":"socks5://secret@host:8888"}',
+                        '{"proxy":"http://secret@host:99999"}', " " * 65537]:
+            with self.subTest(content=content[:40]):
+                self.config.write_text(content)
+                svc._restore_proxy()
+                self.assertIsNone(svc.proxy_url)
+                self.assertIn("config.json", svc.proxy_warning)
+                self.assertNotIn("secret", str(svc.get_status()))
+        self.assertEqual(redact_proxy("http://secret@host:broken"), "***")
+
+    def test_cli_proxy_precedence(self):
+        self.stack.enter_context(patch.object(cli, "DEFAULT_PROXY", ""))
+        os.environ.pop("PROTON_PROXY", None)
+        os.environ["HTTPS_PROXY"] = "http://localhost:8000"
+        self.assertEqual(cli.resolve_cli_proxy(None), self.proxy)
+        os.environ["PROTON_PROXY"] = "http://localhost:8001"
+        self.assertEqual(cli.resolve_cli_proxy(None), "http://localhost:8001")
+        self.assertEqual(cli.resolve_cli_proxy("http://localhost:8002"), "http://localhost:8002")
+        os.environ.pop("PROTON_PROXY")
+        self.config.unlink()
+        self.assertEqual(cli.resolve_cli_proxy(None), "http://localhost:8000")
+
+    async def test_bad_config_never_silently_signs_in_directly(self):
+        saved = {}
+        self.enterContext(patch("core.service.get_app_setting", side_effect=saved.get))
+        self.enterContext(patch("core.service.set_app_setting", side_effect=saved.__setitem__))
+        self.config.write_text('{"proxy":"socks5://localhost:1080"}')
+        svc = ProtonWGService(str(self.home))
+        with patch("core.service.ProtonSSO") as sso, patch("core.service.test_proton_api") as probe:
+            status = svc.restore_saved_session_sync()
+            self.assertIn("Reconnect", status["restoreWarning"])
+            self.assertTrue(status["configProxyAvailable"])
+            with self.assertRaisesRegex(ValueError, "Use direct"):
+                await svc.login("demo", "unused")
+            self.assertFalse((await svc.test_api())["ok"])
+            sso.assert_not_called()
+            probe.assert_not_called()
+            svc.apply_proxy(None)
+            svc._restore_proxy()
+            self.assertIsNone(svc.proxy_warning)
+
+    async def test_only_proton_transport_uses_current_proxy(self):
+        session = Mock(authenticated=False, appversion="1", user_agent="test")
+        session.environment = SimpleNamespace(tls_pinning_hashes=None, http_extra_headers={},
+                                              http_base_url="https://example.invalid")
+        transport = AiohttpTransport(session)
+        env_before = dict(os.environ)
+        with patch("aiohttp.ClientSession") as client:
+            get = MagicMock()
+            client.return_value.__aenter__.return_value.get = get
+            response = get.return_value.__aenter__.return_value
+            response.headers = {"content-type": "application/json"}
+            response.json = AsyncMock(return_value={"Code": 1000})
+            for proxy in (self.proxy, None):
+                set_proxy(proxy)
+                await transport.async_api_request("/tests/ping")
+                self.assertEqual(get.call_args.kwargs["proxy"], proxy)
+                self.assertEqual(dict(os.environ), env_before)
+            get.side_effect = OSError(self.proxy)
+            result = await probe_api(self.proxy)
+            self.assertFalse(result["ok"])
+            self.assertNotIn("example-password", str(result))
+
+    async def test_imported_proxy_receives_connect_on_loopback(self):
+        requests = []
+
+        async def local_proxy(reader, writer):
+            requests.append(await reader.readuntil(b"\r\n\r\n"))
+            writer.write(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+            await writer.drain()
+            writer.close()
+            await writer.wait_closed()
+
+        async with await asyncio.start_server(local_proxy, "127.0.0.1", 0) as server:
+            port = server.sockets[0].getsockname()[1]
+            self.config.write_text(json.dumps({"proxy": f"http://demo:password@127.0.0.1:{port}"}))
+            with patch("core.service.get_app_setting", return_value=None):
+                ProtonWGService(str(self.home))._restore_proxy()
+            session = Mock(authenticated=False, appversion="1", user_agent="test")
+            session.environment = SimpleNamespace(tls_pinning_hashes=None, http_extra_headers={},
+                                                  http_base_url="https://127.0.0.1:1")
+            transport = AiohttpTransport(session)
+            with self.assertRaises(ProtonAPINotReachable):
+                await asyncio.wait_for(transport.async_api_request("/tests/ping"), 5)
+        self.assertTrue(requests[0].startswith(b"CONNECT 127.0.0.1:1 HTTP/"))
+        self.assertIn(b"Proxy-Authorization: Basic ", requests[0])
 
 
 class WorkflowTests(unittest.IsolatedAsyncioTestCase):
@@ -383,7 +544,12 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.svc.get_status()["revoking"])
 
     async def test_logout_invalidates_scan(self):
-        await self.svc.logout()
+        session = self.svc.session
+        status = await self.svc.logout()
+        session.logout.assert_awaited_once()
+        self.assertFalse(status["authenticated"])
+        self.assertFalse(status["username"])
+        self.assertIsNone(self.svc.session)
         self.assertFalse(self.svc._servers_by_id)
         self.assertFalse(self.svc.scan_state["servers"])
 

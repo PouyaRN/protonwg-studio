@@ -6,7 +6,7 @@ Generate WireGuard configurations for your Proton VPN account on Windows, macOS 
 
 ![Server scanner in dark mode with sample data](docs/screenshots/dashboard.png)
 
-## Using the scanner in 1.2
+## Using the scanner in 1.3
 
 The desktop app opens maximized. Double-click the title bar to restore or maximize the window. Drag its edges to resize it. In browser mode, use the browser's own window controls.
 
@@ -14,7 +14,9 @@ The desktop app opens maximized. Double-click the title bar to restore or maximi
 - Search by server name, IP or country above the results. The country count and best latency follow the visible results. Select servers, then choose **Generate configs** below the table.
 - In a narrow window, use the menu for navigation and the sliders button for [WireGuard settings](docs/screenshots/settings.png). Use the arrow keys or type to find an option, press Enter to choose it and Escape to dismiss the list.
 - Combine **Server types** to match any selected type. **Required features** must all be present. Normal servers exclude Secure Core and Tor. Entry and exit countries are separate filters.
-- **Top 15** selects the first 15 visible results in the current sort order. Change the number in Filters. Select **Off** under reachability to list servers by load without pinging them. The optional UDP handshake during generation has its own switch.
+- The scanner shows the first **15 matches** by default. Search, filters and sorting apply to the full scan before the [result limit](docs/screenshots/result-limit.png). For example, **15 of 23** means that eight more matches are available through **Show all**.
+- Use the header checkbox to select the visible rows or **Select top 15** to select only the highest-ranked matches. Reducing the limit or choosing **Show fewer** clears selections outside that range. The limit counts servers. Generating multiple port variants can create more than one file per server.
+- Select **Off** under reachability to list servers by load without pinging them. The optional UDP handshake during generation has its own switch.
 - **Save settings & filters** remembers the current filters, theme, output folder and WireGuard options on this device. Reset clears saved defaults without deleting configs. Scan again after expanding a filter to include more servers.
 - **Skip covered servers** is optional. It matches local configs by endpoint IP and peer key and checks the serial against your account's persistent certificate list. A certificate must have more than seven days left. This keeps the old configuration even if you changed settings. Turn the option off to generate a fresh config. The app never automatically revokes old certificates.
 - New persistent files include a UTC expiry comment. Studio uses the expiration returned by Proton when available and the requested expiration otherwise. Older files can show an unknown expiry. Check **Certificates** for the account's current records.
@@ -28,10 +30,32 @@ Choose the matching file on the [release page](https://github.com/PouyaRN/proton
 | Windows x64 | `ProtonWG-Studio-Windows-x64.exe` |
 | macOS Apple Silicon | `ProtonWG-Studio-macOS-arm64.zip` |
 | macOS Intel | `ProtonWG-Studio-macOS-x64.zip` |
-| Linux x64 | `ProtonWG-Studio-Linux-x64.tar.gz` |
-| Linux arm64 | `ProtonWG-Studio-Linux-arm64.tar.gz` |
+| Linux x64 | `ProtonWG-Studio-Linux-x64` · [DEB](https://github.com/PouyaRN/protonwg-studio/releases/latest/download/ProtonWG-Studio-Linux-x64.deb) · [RPM](https://github.com/PouyaRN/protonwg-studio/releases/latest/download/ProtonWG-Studio-Linux-x64.rpm) |
+| Linux arm64 | `ProtonWG-Studio-Linux-arm64` · [DEB](https://github.com/PouyaRN/protonwg-studio/releases/latest/download/ProtonWG-Studio-Linux-arm64.deb) · [RPM](https://github.com/PouyaRN/protonwg-studio/releases/latest/download/ProtonWG-Studio-Linux-arm64.rpm) |
 
-**Windows users** should expect an untrusted publisher warning for builds with a self-signed test certificate. Check the [code signing policy](#code-signing-policy) and the specific release notes. On Linux, extract the archive and run `./ProtonWG-Studio`. Use `--web` if WebKitGTK is unavailable.
+**Windows users** should expect an untrusted publisher warning for builds with a self-signed test certificate. Check the [code signing policy](#code-signing-policy) and the specific release notes.
+
+### Linux
+
+Choose **one** download for your architecture. The examples use x64 (`x86_64`). Substitute `arm64` on `aarch64`. The standalone executable needs no extraction.
+
+```bash
+chmod +x ProtonWG-Studio-Linux-x64
+./ProtonWG-Studio-Linux-x64
+```
+
+For a desktop launcher and the `protonwg-studio` command, install the package for your distribution from the download directory.
+
+| Distribution | Install | Remove |
+| --- | --- | --- |
+| Debian / Ubuntu | `sudo apt install ./ProtonWG-Studio-Linux-x64.deb` | `sudo apt remove protonwg-studio` |
+| Fedora | `sudo dnf install ./ProtonWG-Studio-Linux-x64.rpm` | `sudo dnf remove protonwg-studio` |
+
+Run Studio as your regular user. The native window uses GTK 3 and WebKitGTK 4.1. Use `--web` for browser mode. Linux packages have SHA-256 checksums. SignPath signs the Windows executable only.
+
+On Linux, Studio looks for the `proxy` field in `~/.config/proton-wg/config.json`. An absolute `XDG_CONFIG_HOME` replaces `~/.config`. For example, `{"proxy":"http://127.0.0.1:7890"}` routes Proton API requests through a local HTTP proxy. Studio reads only the proxy and leaves the file unchanged. It never imports another app's login.
+
+In **Account & proxy**, **Apply** saves a Studio override and **Use direct** remembers your choice across restarts. Choose **Use proton-wg proxy** to follow the file again or **Reload proton-wg proxy** after editing it. If the configured proxy is invalid, automatic sign-in pauses until you fix the setting or explicitly choose a direct connection. In the CLI, `--proxy`, `PROTON_PROXY` and the script's proxy setting take precedence over this file. `HTTPS_PROXY` is the fallback.
 
 ## Quick start from source
 
@@ -76,7 +100,9 @@ python -m pip install pyinstaller
 python build.py
 ```
 
-Generated bundles go into `dist/`. The UI runs offline. After changing its source styles or utility classes, rebuild the checked-in CSS.
+Generated bundles go into `dist/`. On Linux, run `bash scripts/package-linux.sh` after the build to produce the binary, DEB and RPM in `release/`. This uses `dpkg-deb`, `rpmbuild`, `rpm2cpio`, `cpio` and `desktop-file-validate`. It checks the architecture, version and installed files, then runs both extracted executables with `--check`.
+
+The UI runs offline. After changing its source styles or utility classes, rebuild the checked-in CSS.
 
 ```bash
 npx --yes tailwindcss@3.4.19 -i ui/styles.src.css -o ui/assets/styles.css --minify

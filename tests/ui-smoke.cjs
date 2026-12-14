@@ -14,15 +14,28 @@ const servers = ["FI#70","CH#12","DE#438","NL#350","SE#376","NL-FREE#55","GB#210
   features: i % 2 ? ["p2p"] : ["streaming"],
 }));
 const countries = [...new Set(servers.map(s => s.entryCountry))].sort();
+const freeServers = Array.from({length:23}, (_, i) => ({
+  ...servers[5], id:"free-" + i, name:"NL-FREE#" + (i+1),
+  entryIp:"192.0.2." + (i+1), load:23-i, score:30-i, ping:i+10,
+}));
 const filename = "FI's <demo>.conf";
 const dir = process.env.PW_SCREENSHOTS;
 
 async function check(browser) {
   const page = await browser.newPage({viewport:{width:1440,height:900}});
+  const webkit = browser.browserType().name() === "webkit";
+  if (webkit) await page.addInitScript(() => {
+    Object.defineProperty(window, "localStorage", {
+      get() { throw new DOMException("Disabled in private mode", "SecurityError"); },
+    });
+  });
   page.setDefaultTimeout(5500);
   const errors = [];
   let authenticated = false;
+  let followingConfig = true;
+  const proxyChanges = [];
   let checking = false;
+  let results = servers;
   let prefs = null;
   let options = null;
   let finishRevoke;
@@ -42,24 +55,34 @@ async function check(browser) {
     let json;
     switch(file) {
       case "/api/status": json = {authenticated, plan:"VPN Plus",username:authenticated ? "demo@example.com" : "",
+        proxy:followingConfig ? "http://***@127.0.0.1:8080" : "", proxyConfigured:followingConfig,
+        proxySource:followingConfig ? "proton-wg" : "direct",configProxyAvailable:true,
         version,allowedUdpPorts:[443,51820],countries,exitCountries:countries,keyringSecure:true,keyringBackend:"OS Keyring"}; break;
+      case "/api/proxy/set":
+        proxyChanges.push(req.postDataJSON());
+        followingConfig = req.postDataJSON().fromConfig;
+        json = {}; break;
       case "/api/preferences":
         if (req.method() === "PUT") prefs = req.postDataJSON();
         if (req.method() === "DELETE") prefs = null;
         json = prefs; break;
-      case "/api/auth/login": json = {twofaRequired:true}; break;
+      case "/api/auth/login":
+        if (req.postDataJSON().proxy !== null) errors.push("Login resubmitted a masked proxy");
+        json = {twofaRequired:true}; break;
       case "/api/auth/2fa": authenticated = true; json = {authenticated}; break;
       case "/api/auth/logout": authenticated = false; json = {authenticated}; break;
       case "/api/generate/job": json = {job:null}; break;
-      case "/api/servers/scan": checking = true; json = {scanning:true}; break;
+      case "/api/servers/scan":
+        results = req.postDataJSON().serversMode === "free" ? freeServers : servers;
+        checking = true; json = {scanning:true}; break;
       case "/api/servers/state":
         if (checking) {
           checking = false;
           json = {scanning:true,phase:"pinging",progress:5,total:11};
           break;
         }
-        json = {scanning:false,phase:"done",servers:[...servers].reverse(),countries,exitCountries:countries,
-        reachableCount:servers.length,unreachableCount:2}; break;
+        json = {scanning:false,phase:"done",servers:[...results].reverse(),countries,exitCountries:countries,
+        reachableCount:results.length,unreachableCount:2}; break;
       case "/api/generate/start": options = req.postDataJSON(); json = {generating:true}; break;
       case "/api/generate/state": json = {generating:false,done:3,total:3,createdFiles:[filename],logs:["<img>"]}; break;
       case "/api/configs": json = {configs:[{filename,endpointIp:"198.51.100.14",endpointPort:443,
@@ -93,18 +116,18 @@ async function check(browser) {
   assert.equal(await page.locator(".brand img").evaluate(img => img.naturalWidth), 1024);
   assert.equal(await page.locator("#filterSearch").isVisible(), false);
   // Simulate the desktop bridge after confirming the plain browser has no chrome.
-  await page.evaluate(() => {
+  await page.evaluate(useState => {
     window.actions = [];
-    window.pywebview = {api: {
-      window_action: async action => {
-        window.actions.push(action);
-        if (action === "toggle") window.studioMaximized(!document.body.classList.contains("maximized"));
-        return document.body.classList.contains("maximized");
-      },
-      resize_window: async () => {},
-    }};
+    const action = command => {
+      window.actions.push(command);
+      if (command === "toggle") window.studioMaximized(!document.body.classList.contains("maximized"));
+      return document.body.classList.contains("maximized");
+    };
+    window.pywebview = useState
+      ? {api:{}, state:{set studioWindow(data) { action(data.action); }}}
+      : {api:{window_action:async command => action(command), resize_window:async () => {}}};
     window.dispatchEvent(new CustomEvent("pywebviewready"));
-  });
+  }, webkit);
   await page.locator("#titlebar").waitFor();
   await click("windowMaximize");
   assert.equal(await page.getAttribute("#windowMaximize","title"),"Maximize");
@@ -150,11 +173,64 @@ async function check(browser) {
   await capture("welcome-small");
   await page.setViewportSize({width:1440,height:900});
   await click("emptyAction");
+  await page.getByText("Using the proxy from proton-wg/config.json.").waitFor();
+  assert.equal(await page.inputValue("#proxyInput"),"");
+  assert.equal(await page.getAttribute("#proxyInput","placeholder"),"http://***@127.0.0.1:8080");
+  await click("clearProxyBtn");
+  await page.locator("#proxySource").filter({hasText:"Using a direct connection."}).waitFor();
+  await click("configProxyBtn");
+  await page.getByText("Using the proxy from proton-wg/config.json.").waitFor();
+  assert.deepEqual(proxyChanges,[{proxy:null,fromConfig:false},{proxy:null,fromConfig:true}]);
+  await click("dismissToast");
   await page.fill("#loginUsername","demo@example.com");
   await page.fill("#loginPassword","example");
   await click("loginSubmitBtn");
   await page.fill("#twofaCode","123456");
   await page.click("#twofaForm button");
+  await click("openFilters");
+  await click("filterTierButton");
+  await page.getByRole("option",{name:"Free only"}).click();
+  await click("applyFilters");
+  await click("headerScanBtn");
+  const rows = page.locator("#serverTableBody tr");
+  await rows.first().waitFor();
+  assert.equal(await rows.count(),15,"default limit on a free plan");
+  assert.equal(await page.textContent("#visibleCount"),"15 of 23");
+  assert.equal(await page.getAttribute("#toggleResults","aria-expanded"),"false");
+  assert.equal(await page.locator(".route").first().innerText().then(s=>s.split("\n")[0]),"NL-FREE#1");
+  await click("selectAllCheckbox");
+  assert.equal(await page.locator("#serverTableBody input:checked").count(),15);
+  await click("generateBtn");
+  await page.locator("#viewGenerated").waitFor();
+  assert.deepEqual(options.serverIds,freeServers.slice(0,15).map(s=>s.id));
+  await click("dismissProgress");
+  await click("dismissToast");
+  await click("clearSelection");
+  await page.fill("#filterSearch","192.0.2.23");
+  assert.equal(await rows.count(),1,"search includes matches beyond the default limit");
+  await page.fill("#filterSearch","");
+  await click("filterSortButton");
+  await page.getByRole("option",{name:"Lowest load"}).click();
+  assert.equal(await rows.count(),15);
+  assert.match(await rows.first().innerText(),/NL-FREE#23/);
+  await click("toggleResults");
+  assert.equal(await rows.count(),23);
+  assert.equal(await page.getAttribute("#toggleResults","aria-expanded"),"true");
+  await click("selectAllCheckbox");
+  assert.equal(await page.locator("#serverTableBody input:checked").count(),23);
+  await click("toggleResults");
+  assert.equal(await rows.count(),15);
+  assert.equal(await page.textContent("#selectedCountLabel"),"15 selected");
+  await click("toggleResults");
+  await click("selectAllCheckbox");
+  await click("openFilters");
+  await page.fill("#topCount","7");
+  await click("applyFilters");
+  await page.getByText("7 of 23",{exact:true}).waitFor();
+  assert.equal(await page.textContent("#selectedCountLabel"),"7 selected");
+  await click("openFilters");
+  await click("resetFilters");
+  await click("applyFilters");
   await click("headerScanBtn");
   await page.getByText("Checking 5 of 11 addresses…").waitFor();
   assert(await page.locator("#headerScanBtn").isDisabled());
@@ -175,8 +251,12 @@ async function check(browser) {
   assert.equal(await firstResult.textContent(), "FI#70");
   await click("openFilters");
   await page.fill("#topCount","3");
+  await capture("result-limit");
   await click("applyFilters");
+  await page.waitForFunction(() => document.querySelectorAll("#serverTableBody tr").length === 3);
   await click("selectTop");
+  await click("toggleResults");
+  assert.equal(await rows.count(),9);
   await capture("dashboard");
   await click("savePrefs");
   await page.locator("#toastBanner").waitFor();
@@ -188,12 +268,14 @@ async function check(browser) {
     await capture("scanner-"+width);
   }
   await page.setViewportSize({width:390,height:844});
+  await click("toggleResults");
   await click("openFilters");
   await page.click('[data-type="normal"]');
   await page.click('[data-feat="p2p"]');
   await capture("filters");
   await click("applyFilters");
-  await page.waitForFunction(() => document.querySelectorAll("#serverTableBody tr").length === 4);
+  await page.getByText("3 of 4",{exact:true}).waitFor();
+  await click("toggleResults");
   assert.equal(await page.locator("#serverTableBody tr").count(),4);
   await click("openFilters");
   await click("resetFilters");
@@ -243,6 +325,7 @@ async function check(browser) {
   await nav("account");
   await click("logoutBtn");
   await page.locator("#loginForm").waitFor();
+  assert.equal(authenticated,false);
   await capture("account");
   await nav("scanner");
   assert.equal(await page.locator("#serverTableBody tr").count(),0);

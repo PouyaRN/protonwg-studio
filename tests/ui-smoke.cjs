@@ -327,6 +327,9 @@ async function check(browser) {
   await click("toggleResults");
   assert.equal(await rows.count(),9);
   await capture("dashboard");
+  await click("headerTheme");
+  await capture("dashboard-light");
+  await click("headerTheme");
   await click("savePrefs");
   await page.locator("#toastBanner").waitFor();
   assert.equal(prefs.topCount,3);

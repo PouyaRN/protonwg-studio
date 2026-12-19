@@ -1,18 +1,53 @@
-# ProtonWG Studio
+<p align="center">
+  <img src="docs/brand/studio.svg" width="88" height="88" alt="">
+</p>
+<h1 align="center">ProtonWG Studio</h1>
+<p align="center">
+  Find a responsive Proton VPN server and generate WireGuard configs for your devices.
+</p>
+<p align="center">
+  <a href="https://github.com/PouyaRN/protonwg-studio/releases/latest/download/ProtonWG-Studio-Windows-x64.exe"><strong>Windows x64</strong></a> ·
+  <a href="#download-prebuilt-binaries"><strong>macOS</strong></a> ·
+  <a href="#linux"><strong>Linux</strong></a> ·
+  <a href="#quick-start-from-source">Run from source</a> ·
+  <a href="#cli">CLI</a>
+</p>
 
-Generate WireGuard configurations for your Proton VPN account on Windows, macOS or Linux. Use the desktop app, open the same interface in a local browser, or run the Python CLI.
+**Windows v1.4.0** uses a self-signed test certificate. Windows may show an unknown publisher warning. Read the [code signing policy](#code-signing-policy) and [verification instructions](docs/signing.md#checking-a-downloaded-release) before running the EXE.
 
-[Download the latest release](https://github.com/PouyaRN/protonwg-studio/releases/latest) · [Code signing policy](#code-signing-policy) · [Privacy policy](#privacy-policy) · [Narrow layout](docs/screenshots/narrow.png)
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/dashboard-light.png">
+  <img src="docs/screenshots/dashboard.png" alt="Nine sample Proton VPN servers ranked by score, with three selected for WireGuard configuration">
+</picture>
 
-![Server scanner in dark mode with sample data](docs/screenshots/dashboard.png)
+[Dark dashboard](docs/screenshots/dashboard.png) · [Light dashboard](docs/screenshots/dashboard-light.png) · [Narrow window](docs/screenshots/narrow.png) · [Privacy policy](#privacy-policy)
+
+## From server list to WireGuard config
+
+1. **Find servers.** Sign in with your own Proton VPN account. Filter by country, server type and features, then compare latency, open ports and load. Stop a scan or rerun it with different filters.
+2. **Generate configs.** Select the servers you want, choose [WireGuard options](docs/screenshots/wireguard.png) and set the [file format and output folder](docs/screenshots/output.png). Resume an interrupted batch from the same folder.
+3. **Connect a device.** Import a generated file into WireGuard, scan its QR code on another device or export a ZIP. Keep these private. They contain your connection credentials.
+
+Studio runs as a desktop app, a local browser interface or a Python CLI. It is an independent project. The screenshots use sample data.
+
+## Settings in 1.4
+
+The new **Settings** panel brings scan filters, WireGuard options and file preferences into one place. Use the sun or moon in the toolbar to switch themes. In a narrow window, open the sidebar to switch themes.
+
+| Deep violet | Light lavender |
+| :---: | :---: |
+| [![Scan filters in the dark settings panel](docs/screenshots/settings-center.png)](docs/screenshots/settings-center.png) | [![Scan filters in the light settings panel](docs/screenshots/light-settings.png)](docs/screenshots/light-settings.png) |
+
+**Done** applies changes to the current session. **Save settings** remembers them on this device. Use the back arrow in a narrow window to see all sections.
 
 ## Using the scanner in 1.4
+
+<details>
+<summary>Scan controls, filters, result limits and certificate renewal</summary>
 
 The desktop app opens maximized. Double-click the title bar to restore or maximize the window. Drag its edges to resize it. In browser mode, use the browser's own window controls.
 
 - Review [Scan settings](docs/screenshots/scan-settings.png) before starting. Choose any row to edit its filter. Sign in and select **Scan servers**.
-- Open [Settings](docs/screenshots/settings-center.png) in the sidebar to change the theme, scan filters, WireGuard options or config files. **Done** applies changes to the current session. **Save settings** remembers them on this device. In a narrow window, use the back arrow to see all sections.
-- Use the sun or moon in the toolbar to switch between [light](docs/screenshots/light-settings.png) and dark themes. On small screens the same control is available in the sidebar.
 - Select **Stop scan** while loading the server list or checking addresses. **Rescan** starts over with your current filters. Partial results are discarded.
 - Search by server name, IP or country above the results. The country count and best latency follow the visible results. Select servers, then choose **Generate configs** below the table.
 - In a narrow window, use the menu for navigation and the sliders button for [WireGuard settings](docs/screenshots/settings.png). Use the arrow keys or type to find an option, press Enter to choose it and Escape to dismiss the list.
@@ -24,23 +59,25 @@ The desktop app opens maximized. Double-click the title bar to restore or maximi
 - **Skip covered servers** is optional. It matches local configs by endpoint IP and peer key and checks the serial against your account's persistent certificate list. A certificate must have more than seven days left. This keeps the old configuration even if you changed settings. Turn the option off to generate a fresh config. The app never automatically revokes old certificates.
 - New persistent files include a UTC expiry comment. Studio uses the expiration returned by Proton when available and the requested expiration otherwise. Older files can show an unknown expiry. Check **Certificates** for the account's current records.
 
+</details>
+
 ## Download prebuilt binaries
 
 Choose the matching file on the [release page](https://github.com/PouyaRN/protonwg-studio/releases/latest). Compare the file's SHA-256 digest to `SHA256SUMS.txt` before opening it.
 
 | Platform | File |
 | --- | --- |
-| Windows x64 | `ProtonWG-Studio-Windows-x64.exe` |
-| macOS Apple Silicon | `ProtonWG-Studio-macOS-arm64.zip` |
-| macOS Intel | `ProtonWG-Studio-macOS-x64.zip` |
-| Linux x64 | `ProtonWG-Studio-Linux-x64` · [DEB](https://github.com/PouyaRN/protonwg-studio/releases/latest/download/ProtonWG-Studio-Linux-x64.deb) · [RPM](https://github.com/PouyaRN/protonwg-studio/releases/latest/download/ProtonWG-Studio-Linux-x64.rpm) |
-| Linux arm64 | `ProtonWG-Studio-Linux-arm64` · [DEB](https://github.com/PouyaRN/protonwg-studio/releases/latest/download/ProtonWG-Studio-Linux-arm64.deb) · [RPM](https://github.com/PouyaRN/protonwg-studio/releases/latest/download/ProtonWG-Studio-Linux-arm64.rpm) |
+| Windows x64 | [`ProtonWG-Studio-Windows-x64.exe`](https://github.com/PouyaRN/protonwg-studio/releases/latest/download/ProtonWG-Studio-Windows-x64.exe) |
+| macOS Apple Silicon | [`ProtonWG-Studio-macOS-arm64.zip`](https://github.com/PouyaRN/protonwg-studio/releases/latest/download/ProtonWG-Studio-macOS-arm64.zip) |
+| macOS Intel | [`ProtonWG-Studio-macOS-x64.zip`](https://github.com/PouyaRN/protonwg-studio/releases/latest/download/ProtonWG-Studio-macOS-x64.zip) |
+| Linux x64 | [`ProtonWG-Studio-Linux-x64`](https://github.com/PouyaRN/protonwg-studio/releases/latest/download/ProtonWG-Studio-Linux-x64) · [DEB](https://github.com/PouyaRN/protonwg-studio/releases/latest/download/ProtonWG-Studio-Linux-x64.deb) · [RPM](https://github.com/PouyaRN/protonwg-studio/releases/latest/download/ProtonWG-Studio-Linux-x64.rpm) |
+| Linux arm64 | [`ProtonWG-Studio-Linux-arm64`](https://github.com/PouyaRN/protonwg-studio/releases/latest/download/ProtonWG-Studio-Linux-arm64) · [DEB](https://github.com/PouyaRN/protonwg-studio/releases/latest/download/ProtonWG-Studio-Linux-arm64.deb) · [RPM](https://github.com/PouyaRN/protonwg-studio/releases/latest/download/ProtonWG-Studio-Linux-arm64.rpm) |
 
 **Windows users** should expect an untrusted publisher warning for builds with a self-signed test certificate. Check the [code signing policy](#code-signing-policy) and the specific release notes.
 
 ### Linux
 
-Choose **one** download for your architecture. The examples use x64 (`x86_64`). Substitute `arm64` on `aarch64`. The standalone executable needs no extraction.
+Choose **one** [download](#download-prebuilt-binaries) for your architecture. The examples use x64 (`x86_64`). Substitute `arm64` on `aarch64`. The standalone executable needs no extraction.
 
 ```bash
 chmod +x ProtonWG-Studio-Linux-x64
@@ -111,7 +148,7 @@ The UI runs offline. After changing its source styles or utility classes, rebuil
 npx --yes tailwindcss@3.4.19 -i ui/styles.src.css -o ui/assets/styles.css --minify
 ```
 
-To run the optional UI test, install `playwright-core` and its Chromium browser in your development environment. Run `node tests/ui-smoke.cjs`. Set `PW_BROWSER` to `webkit` or `firefox` for other installed engines. The test serves local files and mock responses only.
+To run the optional UI test, install `playwright-core` and its Chromium browser in your development environment. Run `node tests/ui-smoke.cjs`. Set `PW_BROWSER` to `webkit` or `firefox` for other installed engines. The test serves local files and mock responses only. Set `PW_SCREENSHOTS` to an existing directory to capture both dashboards and the settings panels during the test.
 
 ## Code signing policy
 

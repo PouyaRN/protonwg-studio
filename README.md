@@ -11,6 +11,7 @@ Generate WireGuard configurations for your Proton VPN account on Windows, macOS 
 The desktop app opens maximized. Double-click the title bar to restore or maximize the window. Drag its edges to resize it. In browser mode, use the browser's own window controls.
 
 - Review [Scan settings](docs/screenshots/scan-settings.png) before starting. Choose any row to edit its filter. Sign in and select **Scan servers**.
+- Select **Stop scan** while loading the server list or checking addresses. **Rescan** starts over with your current filters. Partial results are discarded.
 - Search by server name, IP or country above the results. The country count and best latency follow the visible results. Select servers, then choose **Generate configs** below the table.
 - In a narrow window, use the menu for navigation and the sliders button for [WireGuard settings](docs/screenshots/settings.png). Use the arrow keys or type to find an option, press Enter to choose it and Escape to dismiss the list.
 - Combine **Server types** to match any selected type. **Required features** must all be present. Normal servers exclude Secure Core and Tor. Entry and exit countries are separate filters.

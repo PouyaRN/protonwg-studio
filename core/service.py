@@ -524,7 +524,7 @@ class ProtonWGService:
     async def logout(self) -> dict[str, Any]:
         self._require_no_revocation()
         if self.gen_state["generating"] or self.scan_state["scanning"]:
-            raise ValueError("Wait for the scan to finish or pause generation before signing out.")
+            raise ValueError("Stop the scan or pause generation before signing out.")
         prev_username = self.username
         if self.session and self.session.authenticated:
             try:
@@ -578,7 +578,21 @@ class ProtonWGService:
             "error": None,
         }
         self._scan_task = asyncio.create_task(self._run_scan(options))
+        self._scan_task.add_done_callback(self._scan_finished)
         return self.scan_state
+
+    def cancel_scan(self) -> dict[str, Any]:
+        task = self._scan_task
+        if task and self.scan_state["phase"] != "stopping" and task.cancel():
+            self.scan_state["phase"] = "stopping"
+        return self.scan_state
+
+    def _scan_finished(self, task: asyncio.Task) -> None:
+        # Cancellation can happen before _run_scan enters its try block.
+        if task.cancelled():
+            self.scan_state["phase"] = "cancelled"
+        self.scan_state["scanning"] = False
+        self._scan_task = None
 
     async def _run_scan(self, options: dict[str, Any]) -> None:
         try:
@@ -745,8 +759,6 @@ class ProtonWGService:
         except Exception as exc:
             self.scan_state["phase"] = "error"
             self.scan_state["error"] = str(exc)
-        finally:
-            self.scan_state["scanning"] = False
 
     # --- Config Generation ---
 

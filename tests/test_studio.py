@@ -339,6 +339,68 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.svc.scan_state["error"])
         self.rows = list(self.svc._servers_by_id.values())
 
+    async def test_stop_before_scan_starts(self):
+        self.assertEqual(self.svc.cancel_scan()["phase"], "done")
+        state = self.svc.start_scan({})
+        task = self.svc._scan_task
+        self.assertEqual(self.svc.cancel_scan()["phase"], "stopping")
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.assertFalse(state["scanning"])
+        self.assertEqual(state["phase"], "cancelled")
+        await self.scan()
+        self.assertEqual(len(self.rows), 2)
+
+    async def test_stop_while_fetching_servers(self):
+        started = asyncio.Event()
+
+        async def fetch():
+            started.set()
+            await asyncio.Event().wait()
+
+        self.svc.session.fetch_session_data = fetch
+        state = self.svc.start_scan({"refresh": True})
+        await asyncio.wait_for(started.wait(), 2)
+        self.svc.cancel_scan()
+        with self.assertRaises(asyncio.CancelledError):
+            await self.svc._scan_task
+        self.assertEqual(state["phase"], "cancelled")
+        self.assertIsNone(state["error"])
+        self.assertFalse(state["scanning"])
+
+    async def test_stop_cancels_active_and_queued_checks_then_rescans(self):
+        started = asyncio.Event()
+        stopped = asyncio.Event()
+
+        async def check(*args):
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                stopped.set()
+
+        with (patch("core.scanner.PING_CONCURRENCY", 1),
+              patch("core.scanner.tcp_ping", side_effect=check) as probe):
+            state = self.svc.start_scan({"pingMethod": "tcp"})
+            await asyncio.wait_for(started.wait(), 2)
+            self.assertEqual(state["phase"], "pinging")
+            self.svc.cancel_scan()
+            self.svc.cancel_scan()
+            self.assertIs(self.svc.start_scan({}), state)
+            with self.assertRaises(asyncio.CancelledError):
+                await asyncio.wait_for(self.svc._scan_task, 2)
+            self.assertTrue(stopped.is_set())
+            probe.assert_awaited_once()
+        self.assertFalse(state["scanning"])
+        self.assertEqual(state["phase"], "cancelled")
+        self.assertFalse(state["servers"])
+        self.assertFalse(self.svc._servers_by_id)
+        self.assertIsNone(state["error"])
+        with patch("core.scanner.tcp_ping", return_value=25):
+            await self.scan(pingEnabled=True, pingMethod="tcp")
+        self.assertEqual(self.svc.scan_state["reachableCount"], 2)
+        self.assertEqual(self.svc.cancel_scan()["phase"], "done")
+
     async def test_sort_plan_and_feature_explanations(self):
         self.assertEqual([s.load for s in self.rows], [15,70])
         await self.scan(serverTypes=["tor","normal"], features=["p2p"])

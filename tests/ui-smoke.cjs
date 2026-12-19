@@ -35,6 +35,8 @@ async function check(browser) {
   let followingConfig = true;
   const proxyChanges = [];
   let checking = false;
+  let holdScan = true;
+  let cancelled = false;
   let results = servers;
   let prefs = null;
   let options = null;
@@ -73,11 +75,21 @@ async function check(browser) {
       case "/api/auth/logout": authenticated = false; json = {authenticated}; break;
       case "/api/generate/job": json = {job:null}; break;
       case "/api/servers/scan":
+        cancelled = false;
         results = req.postDataJSON().serversMode === "free" ? freeServers : servers;
         checking = true; json = {scanning:true}; break;
+      case "/api/servers/cancel":
+        assert.equal(req.method(), "POST");
+        cancelled = true;
+        holdScan = false;
+        json = {scanning:true,phase:"stopping"}; break;
       case "/api/servers/state":
+        if (cancelled) {
+          json = {scanning:false,phase:"cancelled",servers:[]};
+          break;
+        }
         if (checking) {
-          checking = false;
+          checking = holdScan;
           json = {scanning:true,phase:"pinging",progress:5,total:11};
           break;
         }
@@ -193,6 +205,15 @@ async function check(browser) {
   await click("applyFilters");
   await click("headerScanBtn");
   const rows = page.locator("#serverTableBody tr");
+  await page.getByText("Checking 5 of 11 addresses…").waitFor();
+  assert(await page.locator("#logoutBtn").isDisabled());
+  await page.getByRole("button",{name:"Stop scan"}).click();
+  await page.getByText("Scan stopped",{exact:true}).waitFor();
+  assert.equal(await rows.count(),0);
+  assert.equal(await page.inputValue("#filterTier"),"free");
+  assert(await page.locator("#logoutBtn").isEnabled());
+  assert.equal(await page.locator("#scanProgressBar").evaluate(el => parseFloat(el.style.width)),0);
+  await page.getByRole("button",{name:"Rescan"}).click();
   await rows.first().waitFor();
   assert.equal(await rows.count(),15,"default limit on a free plan");
   assert.equal(await page.textContent("#visibleCount"),"15 of 23");
@@ -233,7 +254,7 @@ async function check(browser) {
   await click("applyFilters");
   await click("headerScanBtn");
   await page.getByText("Checking 5 of 11 addresses…").waitFor();
-  assert(await page.locator("#headerScanBtn").isDisabled());
+  assert(await page.getByRole("button",{name:"Stop scan"}).isEnabled());
   await page.locator("#serverTableBody tr").first().waitFor();
   assert.equal(await page.textContent("#visibleStats"),"8 countries · Best latency 42 ms");
   await page.fill("#filterSearch","NL");
@@ -301,6 +322,7 @@ async function check(browser) {
   await page.getByText(filename,{exact:true}).first().waitFor();
   await capture("library");
   await page.getByRole("button",{name:"QR / View"}).click();
+  await page.locator("#qrModal[open]").waitFor();
   await capture("qr");
   await page.keyboard.press("Escape");
   await page.waitForFunction(() => !document.getElementById("modalConfigText").textContent);

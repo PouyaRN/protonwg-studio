@@ -12,7 +12,8 @@ function savedTheme() {
 }
 const state = {
   tab: "scanner", theme: savedTheme(),
-  authenticated: false, scanning: false, generating: false, scanned: false,
+  authenticated: false, scanPhase: "", generating: false, scanned: false,
+  get scanning() { return !!this.scanPhase; },
   revoking: false, remoteRevoking: false,
   selectedIds: new Set(), servers: [], proxy: "", netshield: 2,
   resultLimit: 15, showAllResults: false,
@@ -143,11 +144,18 @@ function setCountries(data) {
 function updateActions() {
   const count = state.selectedIds.size;
   const busy = state.scanning || state.generating || state.revoking || state.remoteRevoking;
-  $("headerScanBtn").disabled = busy;
+  const scan = $("headerScanBtn");
+  const stopping = state.scanPhase === "stopping";
+  const canStop = state.scanPhase === "running";
+  scan.disabled = busy && !canStop;
+  scan.classList.toggle("primary", !canStop && !stopping);
+  scan.classList.toggle("outline", canStop || stopping);
+  scan.classList.toggle("danger", canStop || stopping);
   show("headerScanBtn", state.authenticated);
   show("emptyAction", !state.authenticated);
-  $("scanLabel").textContent = state.scanning ? "Scanning…" : state.scanned ? "Rescan" : "Scan servers";
-  $("headerScanBtn").querySelector("use").setAttribute("href", state.scanned ? "#ic-refresh" : "#ic-radar");
+  $("scanLabel").textContent = stopping ? "Stopping…" : canStop ? "Stop scan"
+    : state.scanning ? "Starting…" : state.scanned ? "Rescan" : "Scan servers";
+  scan.querySelector("use").setAttribute("href", canStop || stopping ? "#ic-stop" : state.scanned ? "#ic-refresh" : "#ic-radar");
   $("generateBtn").disabled = !count || busy || !state.authenticated;
   $("generateLabel").textContent = matchMedia("(max-width: 680px)").matches ? "Generate" : "Generate configs";
   $("selectedCountLabel").textContent = `${count} selected`;
@@ -454,14 +462,28 @@ function renderServerTable() {
 async function startScan() {
   if (!state.authenticated) return switchTab("account");
   if (state.scanning || state.generating) return;
-  state.scanning = true;
+  state.scanPhase = "starting";
   updateActions();
   try {
     await api("servers/scan", "POST", scanOptions());
     $("filterSearch").value = "";
     pollScan();
   } catch (err) {
-    state.scanning = false;
+    state.scanPhase = "";
+    updateActions();
+    showToast(err.message, "error");
+  }
+}
+
+async function stopScan() {
+  if (state.scanPhase !== "running") return;
+  state.scanPhase = "stopping";
+  updateActions();
+  try {
+    await api("servers/cancel", "POST");
+  } catch (err) {
+    if (state.scanPhase !== "stopping") return;
+    state.scanPhase = "running";
     updateActions();
     showToast(err.message, "error");
   }
@@ -469,7 +491,7 @@ async function startScan() {
 
 async function pollScan() {
   clearTimeout(state.scanTimer);
-  state.scanning = true;
+  state.scanPhase = "running";
   state.scanned = false;
   state.showAllResults = false;
   state.scanTitle = "Checking servers";
@@ -481,28 +503,38 @@ async function pollScan() {
     try {
       const st = await api("servers/state");
       if (st.scanning) {
+        if (st.phase === "stopping") {
+          state.scanPhase = "stopping";
+          updateActions();
+        }
         const pct = st.total ? 100 * st.progress / st.total : 10;
         $("scanProgressBar").style.width = pct + "%";
-        $("scanSummaryText").textContent = state.scanSummary = st.phase === "pinging"
+        $("scanSummaryText").textContent = state.scanSummary = state.scanPhase === "stopping"
+          ? "Stopping scan…" : st.phase === "pinging"
           ? `Checking ${st.progress} of ${st.total} addresses…` : "Getting the server list…";
         state.scanTimer = setTimeout(tick, 500);
         return;
       }
       if (st.error) throw new Error(st.error);
-      state.servers = st.servers || [];
-      setCountries(st);
-      syncControls();
-      const tested = state.servers.some(s => s.ping != null) || st.unreachableCount;
-      state.scanTitle = state.servers.length ? "Scan complete" : "No servers found";
-      state.scanSummary = !state.servers.length ? st.hint || "Adjust your filters and scan again." : tested
-        ? `${st.reachableCount} reachable · ${st.unreachableCount} unreachable`
-        : `${st.reachableCount} found · No reachability results`;
+      if (st.phase === "cancelled") {
+        state.scanTitle = "Scan stopped";
+        state.scanSummary = "Select Rescan to start again.";
+      } else {
+        state.servers = st.servers || [];
+        setCountries(st);
+        syncControls();
+        const tested = state.servers.some(s => s.ping != null) || st.unreachableCount;
+        state.scanTitle = state.servers.length ? "Scan complete" : "No servers found";
+        state.scanSummary = !state.servers.length ? st.hint || "Adjust your filters and scan again." : tested
+          ? `${st.reachableCount} reachable · ${st.unreachableCount} unreachable`
+          : `${st.reachableCount} found · No reachability results`;
+      }
     } catch (err) {
       state.scanTitle = "Scan interrupted";
       state.scanSummary = err.message;
       showToast(err.message, "error");
     }
-    state.scanning = false;
+    state.scanPhase = "";
     state.scanned = true;
     $("scanProgressBar").style.width = "0";
     renderServerTable();
@@ -816,7 +848,7 @@ function initEvents() {
     state.selectedIds.clear();
     renderServerTable();
   };
-  $("headerScanBtn").onclick = startScan;
+  $("headerScanBtn").onclick = () => state.scanning ? stopScan() : startScan();
   $("generateBtn").onclick = () => startGeneration();
   $("resumeJobBtn").onclick = () => startGeneration(true);
   $("discardJobBtn").onclick = () => run($("discardJobBtn"),async () => {

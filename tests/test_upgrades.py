@@ -20,7 +20,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import uvicorn
 
@@ -448,6 +448,9 @@ class TestServerAndUI(unittest.TestCase):
 
             st_status, status_body = _http_request(f"{base_url}/api/status")
             self.assertEqual(st_status, 200)
+            status, body = _http_request(f"{base_url}/api/servers/cancel", "POST")
+            self.assertEqual(status, 200)
+            self.assertFalse(json.loads(body)["scanning"])
             data = json.loads(status_body)
             for key in ("keyringBackend", "keyringSecure", "pendingJob", "sessionSource"):
                 self.assertIn(key, data)
@@ -513,6 +516,15 @@ class TestServerAndUI(unittest.TestCase):
 
 
 class TestWindowsPingNoConsole(unittest.TestCase):
+    def test_cancel_reaps_ping_subprocess(self) -> None:
+        proc = Mock(communicate=AsyncMock(side_effect=asyncio.CancelledError), wait=AsyncMock())
+        with (patch("core.scanner._IPHLPAPI", None),
+              patch("asyncio.create_subprocess_exec", return_value=proc)):
+            with self.assertRaises(asyncio.CancelledError):
+                asyncio.run(icmp_ping("127.0.0.1", 1.5))
+        proc.kill.assert_called_once()
+        proc.wait.assert_awaited_once()
+
     @unittest.skipUnless(sys.platform.startswith("win"), "Windows-specific ICMP and console-window tests")
     def test_native_windows_icmp_spawns_no_subprocess(self) -> None:
         with patch("asyncio.create_subprocess_exec", side_effect=AssertionError("ping.exe must not be spawned")):

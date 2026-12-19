@@ -261,6 +261,11 @@ async def api_servers_scan(payload: ScanPayload) -> dict[str, Any]:
         raise HTTPException(status_code=401, detail=str(exc)) from exc
 
 
+@app.post("/api/servers/cancel")
+async def api_servers_cancel() -> dict[str, Any]:
+    return service.cancel_scan()
+
+
 @app.get("/api/servers/state")
 async def api_servers_state() -> dict[str, Any]:
     return service.scan_state

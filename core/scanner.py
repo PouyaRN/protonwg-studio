@@ -17,6 +17,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from typing import Callable, Optional
 
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
@@ -201,9 +202,12 @@ async def icmp_ping(ip: str, timeout: float) -> float | None:
     proc = await asyncio.create_subprocess_exec(*cmd, **kwargs)
     try:
         out, _ = await asyncio.wait_for(proc.communicate(), timeout + 3)
-    except asyncio.TimeoutError:
-        proc.kill()
+    except (asyncio.TimeoutError, asyncio.CancelledError) as exc:
+        with suppress(ProcessLookupError):
+            proc.kill()
         await proc.wait()
+        if isinstance(exc, asyncio.CancelledError):
+            raise
         return None
 
     if proc.returncode != 0:
@@ -250,9 +254,9 @@ async def ping_ips(
     total = len(ips)
     completed = 0
 
-    async def limited(coro):
+    async def limited(check, *args):
         async with semaphore:
-            return await coro
+            return await check(*args)
 
     async def probe(ip: str):
         nonlocal completed
@@ -261,9 +265,9 @@ async def ping_ips(
 
         jobs = []
         if use_icmp:
-            jobs.append(("icmp", limited(icmp_ping(ip, timeout))))
+            jobs.append(("icmp", limited(icmp_ping, ip, timeout)))
         if use_tcp:
-            jobs.extend((port, limited(tcp_ping(ip, port, timeout))) for port in ports)
+            jobs.extend((port, limited(tcp_ping, ip, port, timeout)) for port in ports)
 
         outcomes = await asyncio.gather(*(job for _, job in jobs))
         for (kind, _), rtt in zip(jobs, outcomes):

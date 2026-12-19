@@ -272,7 +272,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           POLICY: ${{ vars.SIGNPATH_POLICY_SLUG || 'test-signing' }}
         run: |
-          if [[ "$GITHUB_REF_NAME" == v1.3.0 ]]; then
+          if [[ "$GITHUB_REF_NAME" == v1.3.1 ]]; then
+            cat > notes.md <<'NOTES'
+          ## What's new in 1.3.1
+          - Select **Stop scan** to cancel a scan while Studio loads the server list or checks addresses. The button replaces **Scan servers** during the scan.
+          - Once **Scan stopped** appears, select **Rescan** to start over with your current filters. Studio discards partial results.
+
+          NOTES
+          elif [[ "$GITHUB_REF_NAME" == v1.3.0 ]]; then
             cat > notes.md <<'NOTES'
           ## What's new in 1.3.0
           - Scans now show the top 15 matches by default, including on free accounts. Change **Result limit** under Filters. Search and sorting apply to the full scan before the limit. Use **Show all** to see every match.

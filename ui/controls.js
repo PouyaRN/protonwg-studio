@@ -160,7 +160,7 @@ const studioControls = (() => {
   document.addEventListener("close", close, true);
   window.addEventListener("resize", close);
   window.addEventListener("blur", close);
-  return {sync, focus: field => (triggers.get(field) || field).focus()};
+  return {icon, sync, focus: field => (triggers.get(field) || field).focus()};
 })();
 
 // The browser version keeps its own frame. Never show inert title-bar buttons.

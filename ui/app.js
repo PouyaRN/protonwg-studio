@@ -4,7 +4,7 @@
 const $ = id => document.getElementById(id);
 const all = selector => [...document.querySelectorAll(selector)];
 const mobileNav = matchMedia("(max-width: 900px)");
-const smallScreen = matchMedia("(max-width: 1149px)");
+const compactSettings = matchMedia("(max-width: 680px)");
 function savedTheme() {
   // Private WebKitGTK windows may disable Web Storage entirely.
   try { return window.localStorage?.getItem("pwg_theme") || "dark"; }
@@ -84,8 +84,14 @@ async function run(button, task) {
 
 function applyTheme() {
   const dark = state.theme === "dark";
+  setSelected("theme", [state.theme]);
   document.documentElement.classList.toggle("dark", dark);
-  $("themeIcon").querySelector("use").setAttribute("href", dark ? "#ic-light_mode" : "#ic-dark_mode");
+  for (const icon of all("#themeIcon use, #headerTheme use")) {
+    icon.setAttribute("href", dark ? "#ic-light_mode" : "#ic-dark_mode");
+  }
+  const label = dark ? "Switch to light mode" : "Switch to dark mode";
+  $("headerTheme").title = label;
+  $("headerTheme").setAttribute("aria-label", label);
   $("themeLabel").textContent = dark ? "Light mode" : "Dark mode";
   try { window.localStorage?.setItem("pwg_theme", state.theme); }
   catch { /* Theme changes still work for this session and in saved preferences. */ }
@@ -115,18 +121,45 @@ function switchTab(tab) {
   if (tab === "scanner") refreshPendingJob();
 }
 
-function layoutOptions() {
-  if ($("optionsSheet").open) $("optionsSheet").close();
-  $("inspector").append($("options"));
+// The inspector and the settings dialog share the actual controls and their values.
+function placePreferences(section) {
+  const panel = document.querySelector("#options .options-content");
+  const network = $("networkPrefs");
+  const files = $("filesPrefs");
+  if (section === "network") $("network").append(network);
+  else if (network.parentElement !== panel) panel.prepend(network);
+  if (section === "files") $("files").append(files);
+  else if (files.parentElement !== panel) panel.append(files);
 }
 
-function openOptions() {
-  if (smallScreen.matches || state.tab !== "scanner") {
-    $("optionsSheet").append($("options"));
-    $("optionsSheet").showModal();
-  } else {
-    $("inspector").classList.toggle("hidden");
+function settingsPage(section, focusField) {
+  const sheet = $("filtersSheet");
+  const nav = document.querySelector(`[data-section="${section}"]`);
+  sheet.classList.remove("show-nav");
+  sheet.dataset.page = section;
+  placePreferences(section);
+  for (const button of all("[data-section]")) {
+    if (button === nav) button.setAttribute("aria-current", "page");
+    else button.removeAttribute("aria-current");
   }
+  for (const page of all("#settingsBody > section")) page.hidden = page.id !== section;
+  $("filterTitle").textContent = nav.textContent;
+  show("resetFilters", ["scan","types","features","ping"].includes(section));
+  if (!sheet.open) sheet.showModal();
+  $("settingsBody").scrollTop = 0;
+  if (focusField) studioControls.focus(focusField);
+  else $("filterTitle").focus({preventScroll:true});
+}
+
+function checkSettings() {
+  for (const input of all("#settingsBody input, #options input")) {
+    if (input.validity.valid) continue;
+    const page = input.closest("#settingsBody > section");
+    settingsPage(page?.id || "files", input);
+    input.reportValidity();
+    return false;
+  }
+  return true;
 }
 
 function setChoices(id, choices, label, selected = $(id).value) {
@@ -294,6 +327,9 @@ function syncControls() {
   $("featureSummary").textContent = all("[data-feat][aria-pressed=true]").map(b => b.textContent).join(", ") || "None";
   $("loadSummary").textContent = slider.value + "%";
   $("checkSummary").textContent = method === "none" ? "Off" : $("filterPingMethod").selectedOptions[0]?.textContent;
+  $("typesValue").textContent = $("typeSummary").textContent;
+  $("featuresValue").textContent = $("featureSummary").textContent;
+  $("pingValue").textContent = $("checkSummary").textContent;
   show("directNote", opts.pingEnabled);
   all("select").forEach(studioControls.sync);
 }
@@ -750,25 +786,47 @@ function initEvents() {
     if (e.key === "Escape" && document.body.classList.contains("nav-open")) toggleMenu(false);
   });
   mobileNav.addEventListener("change", () => toggleMenu(!mobileNav.matches));
-  smallScreen.addEventListener("change", layoutOptions);
-  matchMedia("(max-width: 680px)").addEventListener("change", updateActions);
+  compactSettings.addEventListener("change", () => {
+    $("filtersSheet").classList.remove("show-nav");
+    updateActions();
+  });
   $("sidebarAccount").onclick = () => switchTab("account");
-  $("themeToggleBtn").onclick = () => {
+  $("headerTheme").onclick = $("themeToggleBtn").onclick = () => {
     state.theme = state.theme === "dark" ? "light" : "dark";
     applyTheme();
   };
-  $("openOptions").onclick = openOptions;
-  $("closeOptions").onclick = () => {
-    if ($("optionsSheet").open) $("optionsSheet").close();
-    else show("inspector", false);
+  for (const row of all("[data-icon]")) row.prepend(studioControls.icon(row.dataset.icon));
+  for (const row of all("[data-go]")) row.append(studioControls.icon("chevron"));
+  for (const row of all(".pick")) row.append(studioControls.icon("check"));
+  all("[data-theme]").forEach(btn => btn.onclick = () => {
+    state.theme = btn.dataset.theme;
+    applyTheme();
+  });
+  $("openSettings").onclick = () => {
+    if (mobileNav.matches) toggleMenu(false);
+    settingsPage("scan");
   };
-  $("optionsSheet").addEventListener("close", layoutOptions);
-  $("openFilters").onclick = () => $("filtersSheet").showModal();
+  $("openOptions").onclick = () => settingsPage("network");
+  $("closeOptions").onclick = () => {
+    $("showInspector").checked = false;
+    show("inspector", false);
+  };
+  $("showInspector").onchange = e => show("inspector", e.target.checked);
+  all("[data-section],[data-go]").forEach(btn => btn.onclick = () => settingsPage(btn.dataset.section || btn.dataset.go));
+  $("settingsBack").onclick = () => {
+    const sheet = $("filtersSheet");
+    if (compactSettings.matches) {
+      sheet.classList.add("show-nav");
+      document.querySelector("#settingsNav [aria-current]").focus();
+    } else if (sheet.dataset.page === "scan") sheet.close();
+    else settingsPage("scan");
+  };
+  $("openFilters").onclick = () => settingsPage("scan");
   $("emptyAction").onclick = () => switchTab("account");
   $("clearResults").onclick = clearFilters;
   all("[data-setting]").forEach(button => button.onclick = () => {
-    $("filtersSheet").showModal();
-    studioControls.focus($(button.dataset.setting));
+    const field = $(button.dataset.setting);
+    settingsPage(field.closest("#settingsBody > section").id, field);
   });
   all("[data-close]").forEach(btn => btn.onclick = () => btn.closest("dialog").close());
   all("dialog").forEach(dialog => {
@@ -791,11 +849,12 @@ function initEvents() {
     showToast("Config copied. Your clipboard now contains a private key.","success");
   });
   $("dismissToast").onclick = () => show("toastBanner",false);
-  $("savePrefs").onclick = () => run($("savePrefs"), async () => {
+  for (const button of all("#mobileSave, #storeSettings, #savePrefs")) button.onclick = () => run(button, async () => {
+    if (!checkSettings()) return;
     await api("preferences","PUT",{scan:scanOptions(),config:configOptions(),topCount:Number($("topCount").value),theme:state.theme});
     showToast("Settings and filters saved on this device.","success");
   });
-  $("resetPrefs").onclick = () => run($("resetPrefs"),async () => {
+  for (const button of all("#restoreDefaults, #resetPrefs")) button.onclick = () => run(button,async () => {
     if (!confirm("Reset saved filters and WireGuard settings? Your account, proxy and files will stay unchanged.")) return;
     await api("preferences","DELETE");
     restorePreferences({...state.defaults,theme:state.theme});
@@ -813,6 +872,7 @@ function initEvents() {
   });
   $("filtersSheet").oninput = syncControls;
   $("filtersSheet").onclose = () => {
+    placePreferences();
     const input = $("topCount");
     if (!input.validity.valid) input.value = state.resultLimit;
     if (input.valueAsNumber !== state.resultLimit) limitResults(input.valueAsNumber);
@@ -820,7 +880,7 @@ function initEvents() {
   };
   $("resetFilters").onclick = clearFilters;
   $("applyFilters").onclick = () => {
-    if (all("#filtersSheet input").every(el => el.reportValidity())) $("filtersSheet").close();
+    if (checkSettings()) $("filtersSheet").close();
   };
   $("optSessionOnly").onchange = syncControls;
   $("optOutputDir").onchange = syncFolder;

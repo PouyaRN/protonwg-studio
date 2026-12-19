@@ -6,11 +6,13 @@ Generate WireGuard configurations for your Proton VPN account on Windows, macOS 
 
 ![Server scanner in dark mode with sample data](docs/screenshots/dashboard.png)
 
-## Using the scanner in 1.3
+## Using the scanner in 1.4
 
 The desktop app opens maximized. Double-click the title bar to restore or maximize the window. Drag its edges to resize it. In browser mode, use the browser's own window controls.
 
 - Review [Scan settings](docs/screenshots/scan-settings.png) before starting. Choose any row to edit its filter. Sign in and select **Scan servers**.
+- Open [Settings](docs/screenshots/settings-center.png) in the sidebar to change the theme, scan filters, WireGuard options or config files. **Done** applies changes to the current session. **Save settings** remembers them on this device. In a narrow window, use the back arrow to see all sections.
+- Use the sun or moon in the toolbar to switch between [light](docs/screenshots/light-settings.png) and dark themes. On small screens the same control is available in the sidebar.
 - Select **Stop scan** while loading the server list or checking addresses. **Rescan** starts over with your current filters. Partial results are discarded.
 - Search by server name, IP or country above the results. The country count and best latency follow the visible results. Select servers, then choose **Generate configs** below the table.
 - In a narrow window, use the menu for navigation and the sliders button for [WireGuard settings](docs/screenshots/settings.png). Use the arrow keys or type to find an option, press Enter to choose it and Escape to dismiss the list.
@@ -18,7 +20,7 @@ The desktop app opens maximized. Double-click the title bar to restore or maximi
 - The scanner shows the first **15 matches** by default. Search, filters and sorting apply to the full scan before the [result limit](docs/screenshots/result-limit.png). For example, **15 of 23** means that eight more matches are available through **Show all**.
 - Use the header checkbox to select the visible rows or **Select top 15** to select only the highest-ranked matches. Reducing the limit or choosing **Show fewer** clears selections outside that range. The limit counts servers. Generating multiple port variants can create more than one file per server.
 - Select **Off** under reachability to list servers by load without pinging them. The optional UDP handshake during generation has its own switch.
-- **Save settings & filters** remembers the current filters, theme, output folder and WireGuard options on this device. Reset clears saved defaults without deleting configs. Scan again after expanding a filter to include more servers.
+- The desktop WireGuard panel also offers **Save settings & filters**. To reopen the panel, turn on **Show WireGuard panel** under **Settings → General**. Reset clears saved defaults without deleting configs. Scan again after expanding a filter to include more servers.
 - **Skip covered servers** is optional. It matches local configs by endpoint IP and peer key and checks the serial against your account's persistent certificate list. A certificate must have more than seven days left. This keeps the old configuration even if you changed settings. Turn the option off to generate a fresh config. The app never automatically revokes old certificates.
 - New persistent files include a UTC expiry comment. Studio uses the expiration returned by Proton when available and the requested expiration otherwise. Older files can show an unknown expiry. Check **Certificates** for the account's current records.
 

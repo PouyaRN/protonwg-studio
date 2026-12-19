@@ -29,7 +29,7 @@ def _desktop_window(webview, url: str):
         width=1120,
         height=720,
         min_size=(360, 520),
-        background_color="#111318",
+        background_color="#181523",
         maximized=True,
         frameless=True,
         easy_drag=False,

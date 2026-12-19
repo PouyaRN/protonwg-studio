@@ -144,6 +144,7 @@
       <button data-nav="account"><svg class="icon" aria-hidden="true"><use href="#ic-manage_accounts"></use></svg>Account &amp; proxy</button>
     </nav>
     <div class="side-bottom">
+      <button id="openSettings" data-icon="tune" aria-haspopup="dialog">Settings</button>
       <button id="themeToggleBtn"><svg class="icon" id="themeIcon" aria-hidden="true"><use href="#ic-light_mode"></use></svg><span id="themeLabel">Light mode</span></button>
       <button id="sidebarAccount">
         <span id="avatar">P</span>
@@ -159,7 +160,8 @@
       <h1 id="pageTitle">Server scanner</h1>
       <button class="quiet desktop" id="headerAutoDetectBtn"><svg class="icon" aria-hidden="true"><use href="#ic-auto_fix_high"></use></svg>Detect proxy</button>
       <button class="quiet" id="headerTestApiBtn" title="Test Proton API"><span id="apiStatusDot" class="dot"></span><span id="apiStatusLabel">Test API</span></button>
-      <button class="icon-btn" id="openOptions" aria-label="WireGuard settings" title="WireGuard settings"><svg class="icon" aria-hidden="true"><use href="#ic-tune"></use></svg></button>
+      <button class="icon-btn" id="headerTheme" data-icon="light_mode" aria-label="Switch to light mode"></button>
+      <button class="icon-btn" id="openOptions" aria-haspopup="dialog" aria-label="WireGuard settings" title="WireGuard settings"><svg class="icon" aria-hidden="true"><use href="#ic-tune"></use></svg></button>
     </header>
     <main id="view-scanner" class="view-section">
       <div id="discovery">
@@ -248,33 +250,37 @@
       </div>
       <aside id="inspector" aria-label="WireGuard settings">
         <div id="options">
-          <div class="spread"><h2>WireGuard settings</h2><button class="icon-btn" id="closeOptions" aria-label="Close settings"><svg class="icon" aria-hidden="true"><use href="#ic-close"></use></svg></button></div>
+          <div class="spread"><h2>WireGuard settings</h2><button class="icon-btn" id="closeOptions" aria-label="Hide WireGuard panel" title="Hide WireGuard panel"><svg class="icon" aria-hidden="true"><use href="#ic-close"></use></svg></button></div>
           <div class="options-content">
-            <fieldset>
-              <legend>NetShield</legend>
-              <div class="segments">
-                <button type="button" class="chip" data-netshield="0" aria-pressed="false">Off</button>
-          <button type="button" class="chip" data-netshield="1" aria-pressed="false">Malware</button>
-          <button type="button" class="chip" data-netshield="2" aria-pressed="false">Ads + malware</button>
+            <div id="networkPrefs" class="prefs-stack">
+              <fieldset>
+                <legend>NetShield</legend>
+                <div class="segments">
+                  <button type="button" class="chip" data-netshield="0" aria-pressed="false">Off</button>
+                  <button type="button" class="chip" data-netshield="1" aria-pressed="false">Malware</button>
+                  <button type="button" class="chip" data-netshield="2" aria-pressed="false">Ads + malware</button>
+                </div>
+              </fieldset>
+              <div class="switches">
+                <label class="toggle"><span>Port forwarding<small>NAT-PMP for P2P</small></span><input type="checkbox" id="optPortForwarding" role="switch"></label>
+                <label class="toggle"><span>Moderate NAT</span><input type="checkbox" id="optModerateNat" role="switch"></label>
+                <label class="toggle"><span>VPN Accelerator</span><input type="checkbox" id="optAccelerator" role="switch" checked></label>
+                <label class="toggle"><span>Safe mode<small>Non-standard ports</small></span><input type="checkbox" id="optSafeMode" role="switch"></label>
+                <label class="toggle"><span>Verify UDP ports<small>Test with a WireGuard handshake</small></span><input type="checkbox" id="optUdpPing" role="switch" checked></label>
               </div>
-            </fieldset>
-            <div class="switches">
-              <label class="toggle"><span>Port forwarding<small>NAT-PMP for P2P</small></span><input type="checkbox" id="optPortForwarding" role="switch"></label>
-              <label class="toggle"><span>Moderate NAT</span><input type="checkbox" id="optModerateNat" role="switch"></label>
-              <label class="toggle"><span>VPN Accelerator</span><input type="checkbox" id="optAccelerator" role="switch" checked></label>
-              <label class="toggle"><span>Safe mode<small>Non-standard ports</small></span><input type="checkbox" id="optSafeMode" role="switch"></label>
-              <label class="toggle"><span>Verify UDP ports<small>Test with a WireGuard handshake</small></span><input type="checkbox" id="optUdpPing" role="switch" checked></label>
             </div>
-            <div class="fields">
-              <label>Certificate<select id="optSessionOnly"><option value="false">Persistent</option><option value="true">Session only</option></select></label>
-              <label id="optExpireDaysWrap">Valid for (days)<input id="optExpireDays" type="number" min="1" max="3650" step="1" value="365" dir="ltr"></label>
-              <label>Output<select id="optPortFiles"><option value="false">Single .conf</option><option value="true">File per port</option></select></label>
-              <label>UDP port<select id="optDefaultPort" dir="ltr"><option value="">Auto (51820)</option></select></label>
-              <label>File prefix<input id="optPrefix" type="text" placeholder="home-" maxlength="20" dir="ltr" spellcheck="false"></label>
-              <label>Cooldown<select id="optCooldown"><option value="auto">Adaptive (5s)</option><option value="0">No wait</option><option value="0.5">30 seconds</option><option value="1">1 minute</option><option value="2">2 minutes</option></select></label>
-              <label class="whole">Output folder<input id="optOutputDir" type="text" value="./configs" dir="ltr" spellcheck="false"></label>
+            <div id="filesPrefs" class="prefs-stack">
+              <div class="fields">
+                <label>Certificate<select id="optSessionOnly"><option value="false">Persistent</option><option value="true">Session only</option></select></label>
+                <label id="optExpireDaysWrap">Valid for (days)<input id="optExpireDays" type="number" min="1" max="3650" step="1" value="365" dir="ltr"></label>
+                <label>Output<select id="optPortFiles"><option value="false">Single .conf</option><option value="true">File per port</option></select></label>
+                <label>UDP port<select id="optDefaultPort" dir="ltr"><option value="">Auto (51820)</option></select></label>
+                <label>File prefix<input id="optPrefix" type="text" placeholder="home-" maxlength="20" dir="ltr" spellcheck="false"></label>
+                <label>Cooldown<select id="optCooldown"><option value="auto">Adaptive (5s)</option><option value="0">No wait</option><option value="0.5">30 seconds</option><option value="1">1 minute</option><option value="2">2 minutes</option></select></label>
+                <label class="whole">Output folder<input id="optOutputDir" type="text" value="./configs" dir="ltr" spellcheck="false"></label>
+              </div>
+              <label class="toggle"><span>Skip covered servers<small>Keep local configs with more than 7 days left on this account, even if settings changed.</small></span><input type="checkbox" id="optSkipExisting" role="switch"></label>
             </div>
-            <label class="toggle"><span>Skip covered servers<small>Keep local configs with more than 7 days left on this account, even if settings changed.</small></span><input type="checkbox" id="optSkipExisting" role="switch"></label>
           </div>
           <div class="options-footer">
             <button class="outline" id="savePrefs">Save settings &amp; filters</button>
@@ -329,45 +335,109 @@
       </div>
     </main>
   </div>
-  <dialog id="optionsSheet" aria-label="WireGuard settings"></dialog>
-  <dialog id="filtersSheet" aria-labelledby="filterTitle">
-    <div class="spread"><h2 id="filterTitle">Scan filters</h2><button type="button" class="icon-btn" data-close aria-label="Close filters"><svg class="icon" aria-hidden="true"><use href="#ic-close"></use></svg></button></div>
-    <div class="sheet-body">
-      <div class="fields">
-        <label>Entry country<select id="filterCountry"><option value="">Any country</option></select></label>
-        <label>Exit country<select id="filterExitCountry"><option value="">Any country</option></select></label>
-        <label>Server plan<select id="filterTier"><option value="auto">Automatic</option><option value="all">All plan servers</option><option value="free">Free only</option></select></label>
-        <label>Result limit<input id="topCount" type="number" value="15" min="1" max="10000" required aria-describedby="limitHelp"></label>
-        <p class="whole" id="limitHelp">Show the first matches after sorting. Use Show all in the results to see more.</p>
-      </div>
-      <fieldset><legend>Server types · match any</legend><div class="row wrap">
-          <button type="button" class="chip" id="typeNormal" data-type="normal" aria-pressed="false">Normal</button>
-          <button type="button" class="chip" data-type="p2p" aria-pressed="false">P2P</button>
-          <button type="button" class="chip" data-type="streaming" aria-pressed="false">Streaming</button>
-          <button type="button" class="chip" data-type="secure-core" aria-pressed="false">Secure Core</button>
-          <button type="button" class="chip" data-type="tor" aria-pressed="false">Tor</button>
-          <button type="button" class="chip" data-type="ipv6" aria-pressed="false">IPv6</button>
-      </div></fieldset>
-      <fieldset><legend>Required features · match all</legend><div class="row wrap">
-          <button type="button" class="chip" id="featureP2P" data-feat="p2p" aria-pressed="false">P2P</button>
-          <button type="button" class="chip" data-feat="streaming" aria-pressed="false">Streaming</button>
-          <button type="button" class="chip" data-feat="secure-core" aria-pressed="false">Secure Core</button>
-          <button type="button" class="chip" data-feat="tor" aria-pressed="false">Tor</button>
-          <button type="button" class="chip" data-feat="ipv6" aria-pressed="false">IPv6</button>
-      </div></fieldset>
-      <div>
-        <div class="spread"><label for="filterThreshold">Maximum load</label><output id="filterThresholdVal" for="filterThreshold">100%</output></div>
-        <input id="filterThreshold" class="pwg-slider" type="range" min="1" max="100" step="1" value="100">
-      </div>
-      <label class="toggle"><span>Unique entry IPs</span><input type="checkbox" id="filterUniqueIp" role="switch" checked></label>
-      <div class="fields">
-        <label class="whole">Reachability check<select id="filterPingMethod"><option value="either">ICMP + TCP</option><option value="tcp">TCP only</option><option value="icmp">ICMP only</option><option value="none">Off · sort by load</option></select></label>
-        <label>TCP ports<input id="filterPingPorts" type="text" value="auto" placeholder="443,7770" dir="ltr" spellcheck="false"></label>
-        <label>Timeout (seconds)<input id="filterPingTimeout" type="number" min="0.5" max="15" step="0.5" value="2" dir="ltr"></label>
-      </div>
-      <p>Filters narrow the current list. Scan again to include servers outside your last scan.</p>
+  <dialog id="filtersSheet" aria-labelledby="settingsTitle">
+    <div class="settings-shell">
+      <nav id="settingsNav" aria-labelledby="settingsTitle">
+        <div class="spread"><h2 id="settingsTitle">Settings</h2><button class="round" data-close data-icon="close" aria-label="Close settings"></button></div>
+        <div class="section-list">
+          <button data-section="general" data-icon="light_mode">General</button>
+          <button data-section="scan" data-icon="radar">Scan filters</button>
+          <button data-section="types" data-icon="server">Server types</button>
+          <button data-section="features" data-icon="tune">Required features</button>
+          <button data-section="ping" data-icon="network_check">Reachability</button>
+          <button data-section="network" data-icon="verified_user">WireGuard</button>
+          <button data-section="files" data-icon="folder_zip">Config files</button>
+        </div>
+        <div class="settings-actions">
+          <button id="storeSettings" data-icon="check">Save settings</button>
+          <button id="restoreDefaults" data-icon="refresh">Reset defaults</button>
+        </div>
+      </nav>
+      <section class="settings-detail" aria-labelledby="filterTitle">
+        <header>
+          <button id="settingsBack" class="round" data-icon="chevron" aria-label="Back"></button>
+          <h2 id="filterTitle" tabindex="-1">Scan filters</h2>
+          <button type="button" class="round" data-close data-icon="close" aria-label="Close settings"></button>
+        </header>
+        <div class="sheet-body" id="settingsBody">
+          <section id="general" hidden>
+            <h3>Appearance</h3>
+            <div class="setting-list">
+              <button class="pick" data-theme="dark" data-icon="dark_mode">Dark mode</button>
+              <button class="pick" data-theme="light" data-icon="light_mode">Light mode</button>
+            </div>
+            <div id="panelPreference">
+              <h3>Workspace</h3>
+              <div class="setting-list">
+                <label class="toggle" data-icon="tune"><span>Show WireGuard panel</span><input type="checkbox" role="switch" id="showInspector" checked></label>
+              </div>
+            </div>
+            <p>Save settings to remember the theme, scan filters and WireGuard options on this device.</p>
+          </section>
+          <section id="scan">
+            <h3>Servers</h3>
+            <div class="setting-list">
+              <label data-icon="verified_user">Server plan<select id="filterTier"><option value="auto">Automatic</option><option value="all">All plan servers</option><option value="free">Free only</option></select></label>
+              <label data-icon="globe">Entry country<select id="filterCountry"><option value="">Any country</option></select></label>
+              <label class="exit-country" data-icon="globe">Exit country<select id="filterExitCountry"><option value="">Any country</option></select></label>
+              <button data-go="types" data-icon="server">Server types<span id="typesValue"></span></button>
+              <button data-go="features" data-icon="tune">Required features<span id="featuresValue"></span></button>
+              <div class="load-setting" data-icon="gauge">
+                <label for="filterThreshold">Maximum load</label>
+                <input id="filterThreshold" class="pwg-slider" type="range" min="1" max="100" step="1" value="100">
+                <output id="filterThresholdVal" for="filterThreshold">100%</output>
+              </div>
+              <button data-go="ping" data-icon="network_check">Reachability<span id="pingValue"></span></button>
+            </div>
+            <h3>Results</h3>
+            <div class="setting-list">
+              <label class="toggle" data-icon="vpn_key"><span>Unique entry IPs</span><input type="checkbox" id="filterUniqueIp" role="switch" checked></label>
+              <label data-icon="menu">Result limit<input id="topCount" type="number" value="15" min="1" max="10000" required aria-describedby="limitHelp"></label>
+            </div>
+            <p id="limitHelp">Show the first matches after sorting. Choose Show all to see every result.</p>
+          </section>
+          <section id="types" hidden>
+            <h3>Match any selected type</h3>
+            <div class="setting-list">
+              <button type="button" class="pick" id="typeNormal" data-type="normal" data-icon="globe" aria-pressed="false">Normal</button>
+              <button type="button" class="pick" data-type="p2p" data-icon="network_check" aria-pressed="false">P2P</button>
+              <button type="button" class="pick" data-type="streaming" data-icon="play_arrow" aria-pressed="false">Streaming</button>
+              <button type="button" class="pick" data-type="secure-core" data-icon="verified_user" aria-pressed="false">Secure Core</button>
+              <button type="button" class="pick" data-type="tor" data-icon="lock" aria-pressed="false">Tor</button>
+              <button type="button" class="pick" data-type="ipv6" data-icon="server" aria-pressed="false">IPv6</button>
+            </div>
+            <p>Leave all types unselected to include every server type.</p>
+          </section>
+          <section id="features" hidden>
+            <h3>Match all selected features</h3>
+            <div class="setting-list">
+              <button type="button" class="pick" id="featureP2P" data-feat="p2p" data-icon="network_check" aria-pressed="false">P2P</button>
+              <button type="button" class="pick" data-feat="streaming" data-icon="play_arrow" aria-pressed="false">Streaming</button>
+              <button type="button" class="pick" data-feat="secure-core" data-icon="verified_user" aria-pressed="false">Secure Core</button>
+              <button type="button" class="pick" data-feat="tor" data-icon="lock" aria-pressed="false">Tor</button>
+              <button type="button" class="pick" data-feat="ipv6" data-icon="server" aria-pressed="false">IPv6</button>
+            </div>
+            <p>Leave all features unselected to include servers with any capabilities.</p>
+          </section>
+          <section id="ping" hidden>
+            <h3>Server checks</h3>
+            <div class="setting-list">
+              <label data-icon="network_check">Reachability check<select id="filterPingMethod"><option value="either">ICMP + TCP</option><option value="tcp">TCP only</option><option value="icmp">ICMP only</option><option value="none">Off · sort by load</option></select></label>
+              <label data-icon="server">TCP ports<input id="filterPingPorts" type="text" value="auto" placeholder="443,7770" dir="ltr" spellcheck="false"></label>
+              <label data-icon="gauge">Timeout (seconds)<input id="filterPingTimeout" type="number" min="0.5" max="15" step="0.5" value="2" dir="ltr"></label>
+            </div>
+            <p>Server checks use your direct connection, even with an API proxy.</p>
+          </section>
+          <section id="network" hidden><h3>Connection settings</h3></section>
+          <section id="files" hidden><h3>Certificate and output</h3></section>
+        </div>
+        <footer>
+          <button class="quiet" id="resetFilters">Clear filters</button>
+          <button class="quiet" id="mobileSave">Save settings</button>
+          <button class="primary" id="applyFilters">Done</button>
+        </footer>
+      </section>
     </div>
-    <div class="spread"><button class="quiet" id="resetFilters">Clear filters</button><button class="primary" id="applyFilters">Done</button></div>
   </dialog>
   <dialog id="qrModal" aria-labelledby="modalTitle">
     <div class="spread"><h2 id="modalTitle" dir="ltr"></h2><button type="button" class="icon-btn" data-close aria-label="Close preview"><svg class="icon" aria-hidden="true"><use href="#ic-close"></use></svg></button></div>
